@@ -4707,8 +4707,6 @@ impl Window {
             && ds_native_inputs()
             && !DS_NATIVE_FRONTEND.load(std::sync::atomic::Ordering::Relaxed)
             && !DS_GAMEPLAY_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
-            && !crate::ds_frontend_controller::capture_menu()
-            && !crate::ds_frontend_controller::capture_scene_dialog()
     }
 
     fn ds_menu_pointer_settle(&mut self) -> (f32, f32) {
