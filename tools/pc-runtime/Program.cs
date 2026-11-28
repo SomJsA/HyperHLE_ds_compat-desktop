@@ -833,7 +833,7 @@ namespace DeadSpaceBootstrap
 
             var args = new StringBuilder();
             args.Append("\"").Append(ipa).Append("\"");
-            args.Append(" --force-composition --landscape-right");
+            args.Append(" --force-composition --").Append(resourceProfile != null && resourceProfile.Orientation == "landscape-left" ? "landscape-left" : "landscape-right");
             args.Append(" --scale-hack=").Append(renderScale);
             args.Append(" --stabilize-virtual-cursor=0.06,4");
             if (overlayEnabled.Checked && selectedTextLanguage != null && !String.IsNullOrEmpty(selectedTextLanguage.PreferredLanguages))

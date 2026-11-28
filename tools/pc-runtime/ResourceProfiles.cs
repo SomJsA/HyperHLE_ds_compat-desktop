@@ -39,6 +39,11 @@ namespace DeadSpaceResources
         internal string ExecutableSha256, PlistSha256, BundleIdentifier;
         internal readonly List<IpaLanguage> Languages = new List<IpaLanguage>();
         internal bool Adapted { get { return Id != "unknown"; } }
+        // The two 1.3.11 iPad images draw their frame in the opposite window
+        // rotation: with --landscape-right the whole menu comes out rotated by
+        // 90 degrees, while --landscape-left is upright. Verified on screen for
+        // both builds; 1.0.3 keeps landscape-right.
+        internal string Orientation { get { return Id == "ipad-world-1.3.11" || Id == "ipad-1.0.3-build-1.3.11" ? "landscape-left" : "landscape-right"; } }
         internal bool Experimental { get { return Id == "unknown" && HdText; } }
         // Every recognized legacy build is identified, but only 1.3.34 has
         // completed chapter-12 gameplay acceptance. Keep the distinction

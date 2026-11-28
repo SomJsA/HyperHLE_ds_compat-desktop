@@ -77,6 +77,9 @@ def inventory(root, validate_sbin=True):
     result, directories, seen = {}, [], set()
     total = 0
     for current, dirnames, filenames in os.walk(root, followlinks=False):
+        # Editor recovery sets are not progress: the PC ZIP export skips the
+        # same prefix, so snapshots must not grow with every save edit.
+        dirnames[:] = [name for name in dirnames if not name.startswith(".save-editor-")]
         for name in sorted(dirnames + filenames):
             path = safe_path(Path(current) / name)
             relative = path.relative_to(root).as_posix()
