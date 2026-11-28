@@ -39,9 +39,9 @@ impl Icon {
             Self::Delete => [8., 264., 96., 96.],
             Self::Start => [120., 264., 96., 64.],
             Self::Press => [232.,264.,40.,60.],
-            // The label starts at x=232. The old x=280 crop dropped the
-            // first glyph, which rendered the pause hint as "以继续".
-            Self::Continue => [232.,264.,216.,60.],
+            // The label starts at x=272; the old x=232 crop started inside the
+            // preceding "按" sprite, so the prompt read "按 E 按以继续".
+            Self::Continue => [272.,264.,176.,60.],
         }
     }
     fn width(self, height: f32) -> f32 {
