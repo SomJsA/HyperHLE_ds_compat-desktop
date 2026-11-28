@@ -91,7 +91,12 @@ fn geometry() -> (Vec<f32>, Vec<f32>) {
         return (vertices, uv);
     }
     let confirm:&[Icon]=if keyboard {&[Icon::E,Icon::Enter]}else{&[Icon::A]};
-    if ui::loading_ready() {
+    // Only draw the host "press … to continue" row where the native frontend
+    // actually replaced the game's own footer (1.3.34 / iPad 1.3.11). The
+    // legacy editions keep the original "Tap to continue" string on screen, so
+    // drawing this row on top of it overlaps two prompts (and the atlas itself
+    // is Chinese-only).
+    if ui::loading_ready() && ui::enabled() {
         let mut icons=vec![Icon::Press];icons.extend_from_slice(confirm);icons.push(Icon::Continue);
         let width:f32=icons.iter().map(|icon|icon.width(14.)+4.).sum::<f32>()-4.;
         let mut x=240.-width/2.;
