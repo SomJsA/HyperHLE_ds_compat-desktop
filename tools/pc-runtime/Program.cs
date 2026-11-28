@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -871,6 +871,8 @@ namespace DeadSpaceBootstrap
                 ApplyFireModeEnvironment(info);
                 info.EnvironmentVariables["TOUCHHLE_DS_NATIVE_TEXT_PATCH"] = useHdTextOverlay ? "1" : "0";
                 info.EnvironmentVariables["TOUCHHLE_DS_TEXT_LANGUAGE"] = selectedTextLanguage == null ? "native" : selectedTextLanguage.Id;
+                // Host-drawn key prompts follow the launcher UI language, not the game text bank.
+                info.EnvironmentVariables["TOUCHHLE_DS_UI_LANGUAGE"] = DeadSpaceUi.UiLanguage.English ? "en" : "zh";
                 info.EnvironmentVariables["TOUCHHLE_DS_TEXT_BANK"] = overlayLanguageFiles == null ? null : overlayLanguageFiles.Primary;
                 info.EnvironmentVariables["TOUCHHLE_DS_TEXT_FALLBACK_BANK"] = overlayLanguageFiles == null ? null : overlayLanguageFiles.English;
                 info.EnvironmentVariables["TOUCHHLE_DS_NATIVE_TEXT_FALLBACK"] = overlayEnabled.Checked && selectedTextLanguage != null && !selectedTextLanguage.Complete && !String.IsNullOrEmpty(selectedTextLanguage.FallbackId) ? "1" : null;

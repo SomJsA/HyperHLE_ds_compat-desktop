@@ -5,6 +5,19 @@ use crate::{ds_frontend_controller as ui, image::Image};
 
 const ATLAS: &[u8] = include_bytes!("../../tools/pc-runtime/assets/input-prompts/atlas.png");
 const SIZE: (u32, u32) = (512, 384);
+// English labels live in a taller sheet; every icon keeps its coordinates.
+const ATLAS_EN: &[u8] = include_bytes!("../../tools/pc-runtime/assets/input-prompts/atlas-en.png");
+const EN_SIZE: (u32, u32) = (512, 436);
+
+fn english_ui() -> bool {
+    std::env::var("TOUCHHLE_DS_UI_LANGUAGE")
+        .map(|value| value.to_ascii_lowercase().starts_with("en"))
+        .unwrap_or(false)
+}
+
+fn atlas() -> (&'static [u8], (u32, u32)) {
+    if english_ui() { (ATLAS_EN, EN_SIZE) } else { (ATLAS, SIZE) }
+}
 
 #[derive(Clone, Copy)]
 enum Icon {
@@ -24,7 +37,7 @@ enum Icon {
     Continue,
 }
 impl Icon {
-    fn pixels(self) -> [f32; 4] {
+    fn pixels(self, english: bool) -> [f32; 4] {
         match self {
             Self::E => [8., 8., 96., 96.],
             Self::Q => [120., 8., 96., 96.],
@@ -38,55 +51,64 @@ impl Icon {
             Self::Select => [420., 142., 88., 60.],
             Self::Delete => [8., 264., 96., 96.],
             Self::Start => [120., 264., 96., 64.],
+            Self::Press if english => [8., 372., 149., 60.],
             Self::Press => [232.,264.,40.,60.],
             // The label starts at x=272; the old x=232 crop started inside the
             // preceding "按" sprite, so the prompt read "按 E 按以继续".
+            Self::Continue if english => [165., 372., 270., 60.],
             Self::Continue => [272.,264.,176.,60.],
         }
     }
-    fn width(self, height: f32) -> f32 {
-        let r = self.pixels();
+    fn width(self, height: f32, english: bool) -> f32 {
+        let r = self.pixels(english);
         height * r[2] / r[3]
     }
 }
 
-fn sprite(vertices: &mut Vec<f32>, uv: &mut Vec<f32>, icon: Icon, x: f32, y: f32, h: f32) {
-    let w = icon.width(h);
-    let r = icon.pixels();
+fn sprite(
+    vertices: &mut Vec<f32>,
+    uv: &mut Vec<f32>,
+    icon: Icon,
+    x: f32,
+    y: f32,
+    h: f32,
+    english: bool,
+    size: (u32, u32),
+) {
+    let w = icon.width(h, english);
+    let r = icon.pixels(english);
     let (left, right) = (x / 240. - 1., (x + w) / 240. - 1.);
     let (top, bottom) = (1. - y / 160., 1. - (y + h) / 160.);
     vertices.extend_from_slice(&[
         left, top, right, top, right, bottom, left, top, right, bottom, left, bottom,
     ]);
     let (u0, u1) = (
-        (r[0] + 0.5) / SIZE.0 as f32,
-        (r[0] + r[2] - 0.5) / SIZE.0 as f32,
+        (r[0] + 0.5) / size.0 as f32,
+        (r[0] + r[2] - 0.5) / size.0 as f32,
     );
     let (v0, v1) = (
-        (r[1] + 0.5) / SIZE.1 as f32,
-        (r[1] + r[3] - 0.5) / SIZE.1 as f32,
+        (r[1] + 0.5) / size.1 as f32,
+        (r[1] + r[3] - 0.5) / size.1 as f32,
     );
     uv.extend_from_slice(&[u0, v0, u1, v0, u1, v1, u0, v0, u1, v1, u0, v1]);
 }
 
 fn geometry() -> (Vec<f32>, Vec<f32>) {
+    let english = english_ui();
+    let (_, size) = atlas();
     let (controls, navigation) = ui::prompt_controls();
     let (mut vertices, mut uv) = (Vec::new(), Vec::new());
     let keyboard=ui::keyboard_hints();
     if ui::pause_menu() {
-        let icons: &[Icon] = if keyboard {
-            &[Icon::Escape, Icon::Continue, Icon::Alt]
-        } else {
-            &[Icon::Start, Icon::Continue, Icon::Alt]
-        };
+        let icons: &[Icon] = if keyboard { &[Icon::Escape] } else { &[Icon::Start] };
         let height = 12.;
-        let width: f32 = icons.iter().map(|icon| icon.width(height) + 3.).sum::<f32>() - 3.;
+        let width: f32 = icons.iter().map(|icon| icon.width(height, english) + 3.).sum::<f32>() - 3.;
         let mut x = 240. - width / 2.;
         for icon in icons {
             // Leave a safe-area margin below the prompt row so the full
             // Continue/Alt labels remain visible on the native pause HUD.
-            sprite(&mut vertices, &mut uv, *icon, x, 294., height);
-            x += icon.width(height) + 3.;
+            sprite(&mut vertices, &mut uv, *icon, x, 294., height, english, size);
+            x += icon.width(height, english) + 3.;
         }
         return (vertices, uv);
     }
@@ -98,26 +120,26 @@ fn geometry() -> (Vec<f32>, Vec<f32>) {
     // is Chinese-only).
     if ui::loading_ready() && ui::enabled() {
         let mut icons=vec![Icon::Press];icons.extend_from_slice(confirm);icons.push(Icon::Continue);
-        let width:f32=icons.iter().map(|icon|icon.width(14.)+4.).sum::<f32>()-4.;
+        let width:f32=icons.iter().map(|icon|icon.width(14., english)+4.).sum::<f32>()-4.;
         let mut x=240.-width/2.;
-        for icon in icons {sprite(&mut vertices,&mut uv,icon,x,296.,14.);x+=icon.width(14.)+4.;}
+        for icon in icons {sprite(&mut vertices,&mut uv,icon,x,296.,14., english, size);x+=icon.width(14., english)+4.;}
         return (vertices,uv);
     }
     for (rect,cancel) in controls {
         let icons:&[Icon]=if cancel {if keyboard {&[Icon::Q]}else{&[Icon::X]}}else{confirm};
-        let width=icons.iter().map(|i|i.width(14.)+4.).sum::<f32>()-4.;
+        let width=icons.iter().map(|i|i.width(14., english)+4.).sum::<f32>()-4.;
         let at=ui::key_row_anchor_width(rect,cancel,width);let mut x=at.x;
-        for &icon in icons {sprite(&mut vertices,&mut uv,icon,x,at.y,14.);x+=icon.width(14.)+4.;}
+        for &icon in icons {sprite(&mut vertices,&mut uv,icon,x,at.y,14., english, size);x+=icon.width(14., english)+4.;}
     }
     if let Some(rect)=ui::delete_rect() {
         let icon=if keyboard {Icon::Delete}else{Icon::Start};
-        let at=ui::key_row_anchor_width(rect,false,icon.width(14.));
-        sprite(&mut vertices,&mut uv,icon,at.x,at.y,14.);
+        let at=ui::key_row_anchor_width(rect,false,icon.width(14., english));
+        sprite(&mut vertices,&mut uv,icon,at.x,at.y,14., english, size);
     }
     if let Some(rect) = navigation {
         let h = 12.;
         let direction=if keyboard {Icon::Arrows}else{Icon::Dpad};
-        let width = direction.width(h) + Icon::Select.width(h) + 5.;
+        let width = direction.width(h, english) + Icon::Select.width(h, english) + 5.;
         let (x, y) = if ui::home_page() {(420.,216.)}
         else if ui::modal_active() { (170.,292.) }
         else if rect[1]>=250. && rect[2]<=160. { (210.,249.) }
@@ -143,14 +165,14 @@ fn geometry() -> (Vec<f32>, Vec<f32>) {
         let mut x = x.clamp(3., 477. - width);
         let y = y.clamp(3., 305.);
         for icon in [direction, Icon::Select] {
-            sprite(&mut vertices, &mut uv, icon, x, y, h);
-            x += icon.width(h) + 5.;
+            sprite(&mut vertices, &mut uv, icon, x, y, h, english, size);
+            x += icon.width(h, english) + 5.;
         }
     }
     (vertices, uv)
 }
 
-fn image() -> Result<Image, String> {
+fn image(sheet: &'static [u8], size: (u32, u32)) -> Result<Image, String> {
     let external = std::env::var_os("TOUCHHLE_DS_INPUT_ATLAS")
         .map(std::path::PathBuf::from)
         .or_else(|| {
@@ -162,18 +184,19 @@ fn image() -> Result<Image, String> {
     {
         if let Ok(bytes) = std::fs::read(path) {
             if let Ok(image) = Image::from_bytes(&bytes) {
-                if image.dimensions() == SIZE {
+                if image.dimensions() == size {
                     return Ok(image);
                 }
             }
         }
     }
-    Image::from_bytes(ATLAS)
+    Image::from_bytes(sheet)
 }
 
 /// Existing present callers restore guest GL state. Atlas names are never
 /// shared across unshared contexts and disappear when their context is freed.
 pub(super) unsafe fn draw(gles: &mut dyn GLES) {
+    let (sheet_bytes, sheet_size) = atlas();
     let (vertices, uv) = geometry();
     if vertices.is_empty() {
         return;
@@ -192,7 +215,7 @@ pub(super) unsafe fn draw(gles: &mut dyn GLES) {
     let texture = if let Some(texture) = cached {
         texture
     } else {
-        let image = match image() {
+        let image = match image(sheet_bytes, sheet_size) {
             Ok(image) => image,
             Err(error) => {
                 echo!("[DSinput-atlas] decode failed: {error}");
@@ -214,8 +237,8 @@ pub(super) unsafe fn draw(gles: &mut dyn GLES) {
             gl::TEXTURE_2D,
             0,
             gl::RGBA as _,
-            SIZE.0 as _,
-            SIZE.1 as _,
+            sheet_size.0 as _,
+            sheet_size.1 as _,
             0,
             gl::RGBA,
             gl::UNSIGNED_BYTE,
@@ -278,7 +301,7 @@ mod tests {
             let r = icon.pixels();
             assert!(r[0] + r[2] <= SIZE.0 as f32 && r[1] + r[3] <= SIZE.1 as f32);
             let (mut vertices, mut uv) = (Vec::new(), Vec::new());
-            sprite(&mut vertices, &mut uv, icon, 10., 20., 14.);
+            sprite(&mut vertices, &mut uv, icon, 10., 20., 14., english, size);
             assert_eq!(vertices.len(), uv.len());
             assert_eq!(vertices.len(), 12);
             assert!(uv.iter().all(|n| *n >= 0. && *n <= 1.));
