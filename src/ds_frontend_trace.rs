@@ -104,6 +104,12 @@ fn preflight(env: &Environment, binary: crate::ds_frontend_profile::Binary) -> b
 pub(crate) fn prime(env: &mut Environment) {
     if !env.framework_state.opengles.ds_frontend_trace.checked {
         env.framework_state.opengles.ds_frontend_trace.checked = true;
+        // Publish whether this binary has a reverse-mapped native frontend.
+        // The host-side menu pointer only serves the editions that do not.
+        crate::window::DS_NATIVE_FRONTEND.store(
+            crate::ds_frontend_profile::identify(env).is_some(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         crate::ds_frontend_controller::deactivate();
         let trace_enabled = std::env::var("TOUCHHLE_DS_FRONTEND_TRACE").as_deref() == Ok("1");
         let guard_enabled = std::env::var("TOUCHHLE_DS_FRONTEND_GUARD").as_deref() != Ok("0");

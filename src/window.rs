@@ -1019,6 +1019,11 @@ pub(crate) fn ds_native_pointer_enabled() -> bool {
         && std::env::var("TOUCHHLE_DS_SOFTWARE_CURSOR").as_deref() != Ok("0")
 }
 pub(crate) static DS_GAMEPLAY_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set once the guest binary is identified as one that has a mapped native
+/// frontend (1.3.34, iPad 1.3.11). Those editions keep their own menu layout;
+/// the host-side menu pointer must stay out of their way.
+pub(crate) static DS_NATIVE_FRONTEND: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 fn ds_direction_key(key: sdl2::keyboard::Keycode) -> usize {
     use sdl2::keyboard::Keycode as K;
     match key { K::W=>0,K::A=>1,K::S=>2,K::D=>3,K::Up=>4,K::Left=>5,K::Down=>6,K::Right=>7,_=>unreachable!("non-direction key") }
@@ -4700,6 +4705,7 @@ impl Window {
         cfg!(target_os = "windows")
             && std::env::var("TOUCHHLE_DS_MENU_POINTER").as_deref() != Ok("0")
             && ds_native_inputs()
+            && !DS_NATIVE_FRONTEND.load(std::sync::atomic::Ordering::Relaxed)
             && !DS_GAMEPLAY_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
             && !crate::ds_frontend_controller::capture_menu()
             && !crate::ds_frontend_controller::capture_scene_dialog()
@@ -4798,7 +4804,8 @@ impl Window {
             self.ds_menu_pointer_pad_down = false;
             return;
         }
-        self.ds_menu_pointer_settle();
+        // The pointer only appears after the first pointer input; showing it
+        // during the splash screens was distracting and is not a menu.
         // The virtual controller advertises the right stick as "touch input",
         // so the pointer follows it. A is polled here instead of through the
         // SDL event loop: the semantic gameplay mapping consumes A before a
