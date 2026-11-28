@@ -933,6 +933,24 @@ pub fn sans_bold_zh() -> Font {
         } else {
             glyphs.into_iter().collect()
         };
+        if std::env::var_os("TOUCHHLE_DS_LOG_DRAWGLYPHS").is_some() {
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static N: AtomicU32 = AtomicU32::new(0);
+            if N.fetch_add(1, Ordering::Relaxed) < 800 {
+                let names: Vec<String> = mapped_glyphs
+                    .iter()
+                    .map(|g| self.glyph_name(*g).unwrap_or_else(|| format!("#{}", g.0)))
+                    .collect();
+                let ids: Vec<u16> = mapped_glyphs.iter().map(|g| g.0).collect();
+                log!(
+                    "[drawglyph] glyphs={} ids={:?} names={:?} remap={}",
+                    self.glyph_count(),
+                    ids,
+                    names,
+                    self.gid_remap.is_some()
+                );
+            }
+        }
         let glyphs = mapped_glyphs.into_iter();
         // TODO: avoid creating a tmp bitmap
         let mut tmp_glyph_bitmap: Vec<f32> = Vec::new();
