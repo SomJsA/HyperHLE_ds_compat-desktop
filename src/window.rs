@@ -4732,12 +4732,20 @@ impl Window {
         let (x, y) = self.ds_menu_pointer_settle();
         let (vx, vy, vw, vh) = self.viewport();
         // The script queue is the verified tap path for menus (it presses and
-        // lifts on later guest frames with a matching finger id); its
-        // coordinates are the composed output mapped back to 480x320 points.
-        let tx = (x - vx as f32) / vw.max(1) as f32 * 480.0;
-        let ty = (y - vy as f32) / vh.max(1) as f32 * 320.0;
+        // lifts on later guest frames with a matching finger id). Its
+        // coordinates are the device's unrotated screen size, which is 480x320
+        // on the iPhone/World builds but 1024x768 on the iPad builds.
+        let (out_w, out_h) = size_for_orientation(
+            self.device_family,
+            self.device_orientation,
+            NonZeroU32::new(1).unwrap(),
+        );
+        let tx = (x - vx as f32) / vw.max(1) as f32 * out_w as f32;
+        let ty = (y - vy as f32) / vh.max(1) as f32 * out_h as f32;
         echo!("[DSmenu-pointer] tap output=({:.0},{:.0}) menu=({:.1},{:.1})", x, y, tx, ty);
-        self.ds_queue_action(format!("tap {:.1} {:.1}", tx, ty));
+        // Hold three frames: several native menu buttons ignore a one-frame
+        // down/up (same reason the launcher's own UI taps hold three).
+        self.ds_queue_action(format!("tap {:.1} {:.1} 3", tx, ty));
     }
 
     /// Keyboard edges for the touch-only frontend pointer. Returns true when
