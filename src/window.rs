@@ -1282,6 +1282,12 @@ pub struct Window {
     accelerometer: Option<sdl2::sensor::Sensor>,
     virtual_cursor_last: Option<(f32, f32, bool, bool)>,
     virtual_cursor_last_unsticky: Option<(f32, f32, Instant)>,
+    /// Host-side pointer for touch-only frontends (legacy IPA menu screens).
+    /// Position is in drawable/output pixels; `None` until first used. Only
+    /// active outside live gameplay, see `ds_menu_pointer_allowed`.
+    ds_menu_pointer: Option<(f32, f32)>,
+    ds_menu_pointer_pad_down: bool,
+    ds_menu_pointer_tick: Instant,
     /// Window position where the left mouse button went down, so the matching
     /// `TouchesUp` can be delivered at that spot instead of at the current
     /// cursor position. Dead Space's virtual stick is *origin relative*: a drag
@@ -2039,6 +2045,9 @@ impl Window {
             accelerometer,
             virtual_cursor_last: None,
             virtual_cursor_last_unsticky: None,
+            ds_menu_pointer: None,
+            ds_menu_pointer_pad_down: false,
+            ds_menu_pointer_tick: Instant::now(),
             mouse_left_button: ds_mouse_capture::LeftButton::default(),
             ds_native_input_tick: Instant::now(),
             ds_diag_native_stick: None,
@@ -2628,6 +2637,9 @@ impl Window {
                     });
                 }
             }
+            // Gamepad confirm for the touch-only frontend pointer is polled in
+            // `ds_menu_pointer_tick`: the semantic A mapping consumes the SDL
+            // button event before this loop could claim it.
             if ds_input_trace_enabled() {
                 match &event {
                     E::KeyDown { keycode, scancode, repeat, keymod, .. } => echo!(
@@ -2873,6 +2885,11 @@ impl Window {
                     use sdl2::keyboard::Keycode as K;
                     if !matches!(*key,K::F1|K::F2|K::F3|K::F4|K::F5|K::F6|K::F7|K::F8|K::F9|K::F10|K::F11|K::F12|K::LAlt|K::RAlt|K::LGui|K::RGui) {continue;}
                 }
+            }
+            // Host-side pointer for touch-only frontends (legacy editions):
+            // arrows move it, E/Enter taps. Never active in live gameplay.
+            if self.ds_menu_pointer_key(&event) {
+                continue;
             }
             // Permanent input repair: G must not fall through to the legacy
             // diagnostic action trigger when experimental native HUD is off.
@@ -4229,6 +4246,7 @@ impl Window {
             let focused = unsafe { sdl2_sys::SDL_GetKeyboardFocus() == self.window.raw() };
             self.ds_sample_native_inputs(options, focused);
         }
+        self.ds_menu_pointer_tick(options);
 
         if (controller_updated && !ds_native_inputs()) || self.ds_cursor_mode_active() {
             let (new_x, new_y, pressed, pressed_changed, moved) =
@@ -4673,7 +4691,139 @@ impl Window {
     /// For use when redrawing the screen: Get the cached on-screen position and
     /// press state of the analog stick-controlled virtual cursor, if it is
     /// visible.
+    /// Touch-only frontends (the legacy iPhone/World/old-iPad builds) have no
+    /// mapped menu layout, so keyboard and gamepad users had no selection
+    /// pointer at all. This host-side pointer is only active outside live
+    /// gameplay and taps the game's original touch target, which is what the
+    /// native frontend does for 1.3.34/1.3.11 through mapped engine calls.
+    pub(crate) fn ds_menu_pointer_allowed(&self) -> bool {
+        cfg!(target_os = "windows")
+            && std::env::var("TOUCHHLE_DS_MENU_POINTER").as_deref() != Ok("0")
+            && ds_native_inputs()
+            && !DS_GAMEPLAY_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
+            && !crate::ds_frontend_controller::capture_menu()
+            && !crate::ds_frontend_controller::capture_scene_dialog()
+    }
+
+    fn ds_menu_pointer_settle(&mut self) -> (f32, f32) {
+        let (vx, vy, vw, vh) = self.viewport();
+        *self.ds_menu_pointer.get_or_insert((
+            vx as f32 + vw as f32 / 2.0,
+            vy as f32 + vh as f32 / 2.0,
+        ))
+    }
+
+    fn ds_menu_pointer_nudge(&mut self, dx: f32, dy: f32) {
+        let (vx, vy, vw, vh) = self.viewport();
+        let (x, y) = self.ds_menu_pointer_settle();
+        let (x0, y0) = (vx as f32, vy as f32);
+        let (x1, y1) = (x0 + vw as f32, y0 + vh as f32);
+        self.ds_menu_pointer = Some(((x + dx).clamp(x0, x1), (y + dy).clamp(y0, y1)));
+        if std::env::var_os("TOUCHHLE_DS_MENU_POINTER_TRACE").is_some() {
+            echo!("[DSmenu-pointer] move -> ({:.0},{:.0})", self.ds_menu_pointer.unwrap().0, self.ds_menu_pointer.unwrap().1);
+        }
+    }
+
+    fn ds_menu_pointer_tap(&mut self) {
+        let (x, y) = self.ds_menu_pointer_settle();
+        let (vx, vy, vw, vh) = self.viewport();
+        // The script queue is the verified tap path for menus (it presses and
+        // lifts on later guest frames with a matching finger id); its
+        // coordinates are the composed output mapped back to 480x320 points.
+        let tx = (x - vx as f32) / vw.max(1) as f32 * 480.0;
+        let ty = (y - vy as f32) / vh.max(1) as f32 * 320.0;
+        echo!("[DSmenu-pointer] tap output=({:.0},{:.0}) menu=({:.1},{:.1})", x, y, tx, ty);
+        self.ds_queue_action(format!("tap {:.1} {:.1}", tx, ty));
+    }
+
+    /// Keyboard edges for the touch-only frontend pointer. Returns true when
+    /// the event belongs to the pointer and must not reach gameplay.
+    fn ds_menu_pointer_key(&mut self, event: &sdl2::event::Event) -> bool {
+        if !self.ds_menu_pointer_allowed() {
+            return false;
+        }
+        use sdl2::keyboard::Keycode as K;
+        match event {
+            sdl2::event::Event::KeyDown {
+                keycode: Some(k),
+                repeat: false,
+                ..
+            } => {
+                let step = (self.viewport().3 as f32 / 20.0).max(8.0);
+                match *k {
+                    K::Up => self.ds_menu_pointer_nudge(0.0, -step),
+                    K::Down => self.ds_menu_pointer_nudge(0.0, step),
+                    K::Left => self.ds_menu_pointer_nudge(-step, 0.0),
+                    K::Right => self.ds_menu_pointer_nudge(step, 0.0),
+                    K::E | K::Return | K::KpEnter => self.ds_menu_pointer_tap(),
+                    _ => return false,
+                }
+                true
+            }
+            sdl2::event::Event::KeyUp {
+                keycode:
+                    Some(
+                        K::Up | K::Down | K::Left | K::Right | K::E | K::Return | K::KpEnter,
+                    ),
+                ..
+            } => true,
+            _ => false,
+        }
+    }
+
+    /// Gamepad stick plus A edge for the same pointer, and the delayed touch
+    /// release. Called once per poll after SDL events.
+    fn ds_menu_pointer_tick(&mut self, options: &Options) {
+        let dt = self.ds_menu_pointer_tick.elapsed().as_secs_f32().min(0.1);
+        self.ds_menu_pointer_tick = Instant::now();
+        {
+            use std::sync::atomic::{AtomicU8, Ordering};
+            static LAST: AtomicU8 = AtomicU8::new(255);
+            let allowed = self.ds_menu_pointer_allowed();
+            let state = allowed as u8;
+            if LAST.swap(state, Ordering::Relaxed) != state
+                && std::env::var_os("TOUCHHLE_DS_MENU_POINTER_TRACE").is_some()
+            {
+                echo!(
+                    "[DSmenu-pointer] allowed={} native_inputs={} gameplay={} menu={} scene={}",
+                    allowed,
+                    ds_native_inputs(),
+                    DS_GAMEPLAY_ACTIVE.load(Ordering::Relaxed),
+                    crate::ds_frontend_controller::capture_menu(),
+                    crate::ds_frontend_controller::capture_scene_dialog()
+                );
+            }
+        }
+        if !self.ds_menu_pointer_allowed() {
+            self.ds_menu_pointer_pad_down = false;
+            return;
+        }
+        self.ds_menu_pointer_settle();
+        // The virtual controller advertises the right stick as "touch input",
+        // so the pointer follows it. A is polled here instead of through the
+        // SDL event loop: the semantic gameplay mapping consumes A before a
+        // menu pointer could see it (same reason the software cursor polls).
+        let (x, y, _) = self.get_controller_stick(options, false);
+        if x != 0.0 || y != 0.0 {
+            let speed = self.viewport().3 as f32 * 0.85;
+            self.ds_menu_pointer_nudge(x * speed * dt, y * speed * dt);
+        }
+        let a_down = self
+            .controllers
+            .iter()
+            .any(|controller| controller.button(sdl2::controller::Button::A));
+        if a_down && !self.ds_menu_pointer_pad_down {
+            self.ds_menu_pointer_tap();
+        }
+        self.ds_menu_pointer_pad_down = a_down;
+    }
+
     pub fn virtual_cursor_visible_at(&self) -> Option<(f32, f32, bool)> {
+        if self.ds_menu_pointer_allowed() {
+            if let Some((x, y)) = self.ds_menu_pointer {
+                return Some((x, y, self.ds_menu_pointer_pad_down));
+            }
+        }
         if let Some(point) = crate::ds_frontend_controller::menu_cursor() {
             // Native PC input uses the real Windows pointer for mouse/keyboard
             // menu navigation. Returning the focused native button here
