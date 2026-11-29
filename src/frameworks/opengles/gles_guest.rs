@@ -6333,6 +6333,18 @@ fn glClear(env: &mut Environment, mask: GLbitfield) {
             std::sync::atomic::AtomicU64::new(u64::MAX);
         if let Some((_hud, player)) = ds_current_hud_player(env) {
             let state: u32 = env.mem.read(ConstPtr::from_bits(player + 0x208));
+            // Diagnostic: force the grapple variant so the tap (5) and the
+            // opposite swipe (7) branches can be exercised against a real grab.
+            if let Ok(raw) = std::env::var("TOUCHHLE_DS_TEST_QTE_FORCE_TYPE") {
+                if let Ok(forced) = raw.parse::<u32>() {
+                    if matches!(state, 9 | 10) {
+                        env.mem.write(
+                            crate::mem::MutPtr::<u32>::from_bits(player + 0x37c),
+                            forced,
+                        );
+                    }
+                }
+            }
             let stage: u32 = env
                 .mem
                 .read(crate::mem::ConstPtr::<u32>::from_bits(player + 0x37c));
