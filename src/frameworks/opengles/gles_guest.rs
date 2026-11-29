@@ -1004,7 +1004,7 @@ fn ds_try_current_prompt_gesture(env: &mut Environment) -> Option<String> {
     } else {
         u32::MAX
     } {
-        0 | 2 | 3 | 4 | 5 => {
+        5 => {
             // Mirror GameObjectPlayable::OnGrappleEvent's SingleTap branch:
             // ask the grapple target for its current tap slot, then publish the
             // corresponding internal event value directly to +0x3ec.
@@ -1043,14 +1043,20 @@ fn ds_try_current_prompt_gesture(env: &mut Environment) -> Option<String> {
                 selected, event_value
             ))
         }
-        1 | 7 => {
+        1 | 7 | 0 | 2 | 3 | 4 => {
             // The engine's OnGrappleGestureEvent accepts 12..78 degrees for
             // state 1 and -123..-57 degrees for state 7. Supply a safe point in
             // each interval, construct the guest GestureEvent, and invoke the
             // handler directly.
             // 0x40cd8 loads INTEGER coordinates and calls atan2f(dx, dy),
             // not atan2f(dy, dx). State 7 needs a LEFT swipe (-90 degrees).
-            let words = ds_qte::grapple_swipe(grapple_state).unwrap();
+            // The post-swipe states (0/2/3/4) reuse these two directions so a
+            // second stage can be exercised; 2/4 use the left swipe.
+            let direction = match grapple_state {
+                2 | 4 | 7 => 7,
+                _ => 1,
+            };
+            let words = ds_qte::grapple_swipe(direction).unwrap();
             let (sx, sy, ex, ey) = (words[3], words[4], words[5], words[6]);
             let event = env.mem.alloc(0x1c);
             for (i, value) in words.into_iter().enumerate() {
