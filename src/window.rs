@@ -1236,6 +1236,19 @@ pub(crate) fn request_legacy_qte_tap() {
     DS_LEGACY_QTE_TAP.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Ask the host for a real touch drag across the prompt (the way a player
+/// performs the swipe). Used by the post-swipe grapple stages.
+static DS_QTE_DRAG_REQUEST: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn request_legacy_qte_drag() {
+    DS_QTE_DRAG_REQUEST.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn take_qte_drag() -> bool {
+    DS_QTE_DRAG_REQUEST.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Host position (drawable pixels) recorded for the prompt tap; the menu
 /// pointer updates it while a QTE owns the screen.
 pub(crate) fn set_legacy_qte_point(point: Option<(f32, f32)>) {
@@ -4864,6 +4877,18 @@ impl Window {
             }
         } else {
             set_legacy_qte_point(None);
+        }
+        if take_qte_drag() {
+            let base = DS_FRAME_COUNTER.load(std::sync::atomic::Ordering::Relaxed) + 1;
+            for (offset, action) in [
+                (0u64, "down 120 80"),
+                (2, "move 170 130"),
+                (4, "move 220 180"),
+                (6, "up 220 180"),
+            ] {
+                self.ds_script.push((base + offset, action.to_string()));
+            }
+            echo!("[DSqte] queued native touch drag for grapple stage");
         }
         if let Some((x, y)) = take_legacy_qte_tap() {
             let (vx, vy, vw, vh) = self.viewport();

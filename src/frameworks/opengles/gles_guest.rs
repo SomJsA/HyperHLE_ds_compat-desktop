@@ -1043,7 +1043,18 @@ fn ds_try_current_prompt_gesture(env: &mut Environment) -> Option<String> {
                 selected, event_value
             ))
         }
-        1 | 7 | 0 | 2 | 3 | 4 => {
+        0 | 2 | 3 | 4 => {
+            // The engine accepts the first swipe (1 -> 3) but stays in the
+            // grapple afterwards. Try a real host tap on the prompt instead of
+            // an internal gesture event, which is what a player can do with
+            // the mouse.
+            crate::window::request_legacy_qte_drag();
+            Some(format!(
+                "[DSqte] grapple stage {}: native touch drag queued",
+                grapple_state
+            ))
+        }
+        1 | 7 => {
             // The engine's OnGrappleGestureEvent accepts 12..78 degrees for
             // state 1 and -123..-57 degrees for state 7. Supply a safe point in
             // each interval, construct the guest GestureEvent, and invoke the
@@ -1052,11 +1063,7 @@ fn ds_try_current_prompt_gesture(env: &mut Environment) -> Option<String> {
             // not atan2f(dy, dx). State 7 needs a LEFT swipe (-90 degrees).
             // The post-swipe states (0/2/3/4) reuse these two directions so a
             // second stage can be exercised; 2/4 use the left swipe.
-            let direction = match grapple_state {
-                2 | 4 | 7 => 7,
-                _ => 1,
-            };
-            let words = ds_qte::grapple_swipe(direction).unwrap();
+            let words = ds_qte::grapple_swipe(grapple_state).unwrap();
             let (sx, sy, ex, ey) = (words[3], words[4], words[5], words[6]);
             let event = env.mem.alloc(0x1c);
             for (i, value) in words.into_iter().enumerate() {
