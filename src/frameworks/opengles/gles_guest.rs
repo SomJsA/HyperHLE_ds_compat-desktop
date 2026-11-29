@@ -6326,12 +6326,27 @@ fn glClear(env: &mut Environment, mask: GLbitfield) {
         && (crate::window::DS_EKEY_HOLD.load(std::sync::atomic::Ordering::Relaxed)
             || std::env::var("TOUCHHLE_DS_QTE_AUTOFIRE").as_deref() == Ok("1"))
     {
+        // Only act when the grapple stage changes: the prompts are short
+        // windows (swipe -> animation -> tap), so repeating the same input every
+        // frame keeps interrupting the animation instead of advancing it.
+        static LAST_QTE_STAGE: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(u64::MAX);
         if let Some((_hud, player)) = ds_current_hud_player(env) {
-            let state: u32 =
-                env.mem.read(ConstPtr::from_bits(player + 0x208));
-            if matches!(state, 9 | 10) {
-                if let Some(message) = ds_try_current_prompt_gesture(env) {
-                    echo!("{}", message);
+            let state: u32 = env.mem.read(ConstPtr::from_bits(player + 0x208));
+            let stage: u32 = env
+                .mem
+                .read(crate::mem::ConstPtr::<u32>::from_bits(player + 0x37c));
+            let key = if matches!(state, 9 | 10) {
+                ((state as u64) << 32) | stage as u64
+            } else {
+                u64::MAX
+            };
+            if key != LAST_QTE_STAGE.load(std::sync::atomic::Ordering::Relaxed) {
+                LAST_QTE_STAGE.store(key, std::sync::atomic::Ordering::Relaxed);
+                if key != u64::MAX {
+                    if let Some(message) = ds_try_current_prompt_gesture(env) {
+                        echo!("{}", message);
+                    }
                 }
             }
         }
