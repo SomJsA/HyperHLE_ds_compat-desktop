@@ -913,6 +913,11 @@ pub static DS_QTE_INJECT_REQUEST: std::sync::atomic::AtomicI32 =
 /// Remaining frames for the held QTE state injection (see qte-inject).
 pub static DS_QTE_INJECT_HOLD: std::sync::atomic::AtomicU32 =
     std::sync::atomic::AtomicU32::new(0);
+/// True while the E key is physically held: a grapple QTE then keeps
+/// receiving input every frame, because its prompt windows are shorter than a
+/// human press cycle.
+pub static DS_EKEY_HOLD: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 pub static DS_AIM_REQUEST: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 pub static DS_PC_SKIN_HOST_REQUEST: std::sync::atomic::AtomicI32 =
     std::sync::atomic::AtomicI32::new(-1);
@@ -4072,6 +4077,8 @@ impl Window {
                         continue;
                     }
                     self.ds_e_held = true;
+                    crate::window::DS_EKEY_HOLD
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
                     crate::window::DS_EKEY_INTERACT
                         .store(true, std::sync::atomic::Ordering::Relaxed);
                     echo!("[DSe] E pressed: native context action queued for the next frame");
@@ -4082,6 +4089,8 @@ impl Window {
                     ..
                 } => {
                     self.ds_e_held = false;
+                    crate::window::DS_EKEY_HOLD
+                        .store(false, std::sync::atomic::Ordering::Relaxed);
                     continue;
                 }
                 E::KeyDown { keycode: Some(sdl2::keyboard::Keycode::F7),repeat:false,.. }=>{

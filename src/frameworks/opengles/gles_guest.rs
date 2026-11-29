@@ -6320,6 +6320,22 @@ fn glClear(env: &mut Environment, mask: GLbitfield) {
     // Dead Space E key: locate the interaction ring and tap it. Handled here
     // (not in the SDL event loop) because this is where the colour buffer is
     // readable. See REPORT 13.147 / TODO-SPECIAL-CONTROLS.md.
+    // Diagnostic: feed the current QTE prompt every frame so short windows
+    // (tap ring between two swipe animations) are not missed by a hand press.
+    if mask & gles11::COLOR_BUFFER_BIT != 0
+        && (crate::window::DS_EKEY_HOLD.load(std::sync::atomic::Ordering::Relaxed)
+            || std::env::var("TOUCHHLE_DS_QTE_AUTOFIRE").as_deref() == Ok("1"))
+    {
+        if let Some((_hud, player)) = ds_current_hud_player(env) {
+            let state: u32 =
+                env.mem.read(ConstPtr::from_bits(player + 0x208));
+            if matches!(state, 9 | 10) {
+                if let Some(message) = ds_try_current_prompt_gesture(env) {
+                    echo!("{}", message);
+                }
+            }
+        }
+    }
     if mask & gles11::COLOR_BUFFER_BIT != 0
         && crate::window::DS_EKEY_INTERACT.swap(false, std::sync::atomic::Ordering::Relaxed)
         && !crate::ds_frontend_controller::capture_scene_dialog()
