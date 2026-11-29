@@ -906,6 +906,13 @@ pub static DS_RKEY_RELOAD: std::sync::atomic::AtomicBool =
 
 /// Gamepad RB: run the engine's stomp action directly.
 pub(crate) static DS_PC_INPUT: std::sync::Mutex<ds_pc_input::Input> = std::sync::Mutex::new(ds_pc_input::Input::new());
+/// Env-gated diagnostic: inject a legacy QTE player state so the E->tap
+/// path can be exercised without waiting for a real grapple.
+pub static DS_QTE_INJECT_REQUEST: std::sync::atomic::AtomicI32 =
+    std::sync::atomic::AtomicI32::new(-1);
+/// Remaining frames for the held QTE state injection (see qte-inject).
+pub static DS_QTE_INJECT_HOLD: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
 pub static DS_AIM_REQUEST: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 pub static DS_PC_SKIN_HOST_REQUEST: std::sync::atomic::AtomicI32 =
     std::sync::atomic::AtomicI32::new(-1);
@@ -1321,6 +1328,9 @@ pub struct Window {
     ds_menu_pointer: Option<(f32, f32)>,
     ds_menu_pointer_pad_down: bool,
     ds_menu_pointer_tick: Instant,
+    /// When the user last moved the host pointer; the legacy QTE tap uses
+    /// the pointer only while this is fresh, otherwise the screen centre.
+    ds_pointer_moved_at: Option<Instant>,
     /// Window position where the left mouse button went down, so the matching
     /// `TouchesUp` can be delivered at that spot instead of at the current
     /// cursor position. Dead Space's virtual stick is *origin relative*: a drag
@@ -1446,6 +1456,7 @@ impl Window {
                             if let Some(command)=ds_hud_commands::HudCommand::from_key(&key) { ds_queue_hud(command); }
                         } else { echo!("[DScontrol] sequence={} rejected: native HUD is disabled",sequence); }
                     },
+                    Command::TestQteState(state,frames)=>{DS_QTE_INJECT_REQUEST.store(state as i32,Relaxed);DS_QTE_INJECT_HOLD.store(frames,Relaxed);},
                     Command::Aim(on)=>DS_AIM_REQUEST.store(on as i32,Relaxed),
                     Command::AimToggle=>DS_AIM_REQUEST.store(2,Relaxed),
                     Command::NativeStick(x,y)=>self.ds_diag_native_stick=Some((x,y)),
@@ -2102,6 +2113,7 @@ impl Window {
             ds_menu_pointer: None,
             ds_menu_pointer_pad_down: false,
             ds_menu_pointer_tick: Instant::now(),
+            ds_pointer_moved_at: None,
             mouse_left_button: ds_mouse_capture::LeftButton::default(),
             ds_native_input_tick: Instant::now(),
             ds_diag_native_stick: None,
@@ -4767,6 +4779,9 @@ impl Window {
     }
 
     fn ds_menu_pointer_nudge(&mut self, dx: f32, dy: f32) {
+        if dx.abs() + dy.abs() > 0.5 {
+            self.ds_pointer_moved_at = Some(Instant::now());
+        }
         let (vx, vy, vw, vh) = self.viewport();
         let (x, y) = self.ds_menu_pointer_settle();
         let (x0, y0) = (vx as f32, vy as f32);
@@ -4840,6 +4855,16 @@ impl Window {
         // A legacy grapple/swarm prompt has no engine ABI in these profiles,
         // so the E press becomes one native tap on the prompt position (the
         // pointer when the user moved it, otherwise the prompt centre).
+        let pointer_fresh = self
+            .ds_pointer_moved_at
+            .is_some_and(|at| at.elapsed().as_secs_f32() <= 2.5);
+        if pointer_fresh {
+            if let Some((x, y)) = self.ds_menu_pointer {
+                set_legacy_qte_point(Some((x, y)));
+            }
+        } else {
+            set_legacy_qte_point(None);
+        }
         if let Some((x, y)) = take_legacy_qte_tap() {
             let (vx, vy, vw, vh) = self.viewport();
             let (out_w, out_h) = size_for_orientation(
@@ -4851,9 +4876,6 @@ impl Window {
             let ty = (y - vy as f32) / vh.max(1) as f32 * out_h as f32;
             echo!("[DSqte] legacy prompt tap queued at ({:.0},{:.0})", tx, ty);
             self.ds_queue_action(format!("tap {:.1} {:.1} 3", tx, ty));
-        }
-        if let Some((x, y)) = self.ds_menu_pointer {
-            set_legacy_qte_point(Some((x, y)));
         }
         {
             use std::sync::atomic::{AtomicU8, Ordering};

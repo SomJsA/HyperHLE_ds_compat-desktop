@@ -959,10 +959,28 @@ fn ds_press_scene_action_any(
 ///
 /// Returning `Some` means the prompt was active and E consumed the press, so
 /// the ordinary blue-circle interaction path must not run as well.
+/// Diagnostic only: write the legacy player state (and a tap grapple state)
+/// so the QTE input path can be tested without a live enemy. Requires
+/// TOUCHHLE_DS_TEST_QTE_INJECT=1 in a throw-away sandbox.
+fn ds_test_inject_qte_state(env: &mut Environment, state: u32) {
+    if std::env::var("TOUCHHLE_DS_TEST_QTE_INJECT").as_deref() != Ok("1") {
+        return;
+    }
+    let Some((_hud, player)) = ds_current_hud_player(env) else { return };
+    env.mem.write(crate::mem::MutPtr::<u32>::from_bits(player + 0x208), state);
+    if state == 9 {
+        env.mem.write(crate::mem::MutPtr::<u32>::from_bits(player + 0x37c), 5);
+    }
+    echo!("[DStest-qte] injected player_state={} at player={:#x}", state, player);
+}
+
 fn ds_try_current_prompt_gesture(env: &mut Environment) -> Option<String> {
     let _qte_input_span=crate::ds_stutter_probe::Span::new(14,0);
     let (hud, player) = ds_current_hud_player(env)?;
     let player_state: u32 = env.mem.read(ConstPtr::from_bits(player + 0x208));
+    if std::env::var("TOUCHHLE_DS_TEST_QTE_INJECT").as_deref() == Ok("1") {
+        echo!("[DStest-qte] gesture check player={:#x} state={}", player, player_state);
+    }
     if matches!(player_state, 9 | 10) && !crate::ds_frontend_profile::is_current(env) {
         // The legacy builds expose no grapple event ABI in this profile, but
         // their QTE prompt is an ordinary native touch target. Ask the host
@@ -6212,6 +6230,22 @@ fn glClear(env: &mut Environment, mask: GLbitfield) {
             if crate::ds_frontend_controller::enabled() { let _=ds_current_hud_player(env); }
             crate::ds_frontend_controller::pause_command_finished();
         }
+        match crate::window::DS_QTE_INJECT_REQUEST.swap(-1, std::sync::atomic::Ordering::Relaxed) {
+            state @ 0..=10 => {
+                let hold = crate::window::DS_QTE_INJECT_HOLD
+                    .load(std::sync::atomic::Ordering::Relaxed);
+                env.framework_state.opengles.ds_qte_inject_state = state as u32;
+                env.framework_state.opengles.ds_qte_inject_left = hold;
+                ds_test_inject_qte_state(env, state as u32);
+            }
+            _ => {}
+        }
+        let left = env.framework_state.opengles.ds_qte_inject_left;
+        if left > 0 {
+            let state = env.framework_state.opengles.ds_qte_inject_state;
+            ds_test_inject_qte_state(env, state);
+            env.framework_state.opengles.ds_qte_inject_left = left.saturating_sub(1);
+        }
         match crate::window::DS_AIM_REQUEST.swap(-1, std::sync::atomic::Ordering::Relaxed) {
             request @ 0..=2 => ds_apply_aim_request(env, request),
             _ => {}
@@ -6269,6 +6303,13 @@ fn glClear(env: &mut Environment, mask: GLbitfield) {
             // "按 E 会开枪或者变成转身"); `SendAction` cannot be misread.
             // ★ Gating: with no live region for any code in the list, E does
             // *nothing* - that is the fix for "正常时候按 E 会开枪/转身".
+            if std::env::var("TOUCHHLE_DS_TEST_QTE_INJECT").as_deref() == Ok("1") {
+                if let Some((_hud, p)) = ds_current_hud_player(env) {
+                    env.mem.write(crate::mem::MutPtr::<u32>::from_bits(p + 0x208), 9);
+                    env.mem.write(crate::mem::MutPtr::<u32>::from_bits(p + 0x37c), 5);
+                    echo!("[DStest-qte] forced state 9 before gesture check player={:#x}", p);
+                }
+            }
             if let Some(message) = ds_try_current_prompt_gesture(env) {
                 echo!("{}", message);
                 return;

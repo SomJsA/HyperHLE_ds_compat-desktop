@@ -18,6 +18,7 @@ pub enum Command {
     TestPadButton(String,bool),
     TestPadAxis(String,i16),
     TestMouse { x: f32, y: f32, click: bool },
+    TestQteState(u32, u32),
     Fire(u8),
     Release,
     Cancel,
@@ -79,6 +80,14 @@ impl Inbox {
                     let slot=["W","A","S","D","UP","LEFT","DOWN","RIGHT","SPACE","E","G","B","LCTRL","RCTRL","Z"].iter().position(|key|*key==args[1]).ok_or("unsupported test key")?;
                     Command::DirectionKey {slot,down:args[0]=="down"}
                 }
+            }
+            "qte-inject" if args.len() == 1 || args.len() == 2 => {
+                let state = args[0].parse::<u32>().map_err(|_| "invalid qte state")?;
+                if state > 10 { return Err("qte state outside 0..=10".into()); }
+                let frames = if args.len() == 2 {
+                    args[1].parse::<u32>().map_err(|_| "invalid frame count")?.clamp(1, 600)
+                } else { 1 };
+                Command::TestQteState(state, frames)
             }
             "mouse" if args.len() == 3 && (args[0] == "move" || args[0] == "click") => {
                 let x = args[1].parse::<f32>().map_err(|_| "invalid coordinate")?;
