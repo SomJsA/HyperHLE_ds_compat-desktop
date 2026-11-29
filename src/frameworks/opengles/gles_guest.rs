@@ -1048,14 +1048,17 @@ fn ds_try_current_prompt_gesture(env: &mut Environment) -> Option<String> {
             // grapple afterwards. Try a real host tap on the prompt instead of
             // an internal gesture event, which is what a player can do with
             // the mouse.
-            let center = crate::ds_qte_geometry::swipe(env, hud)
-                .map(|b| (b.x, b.y))
+            let center = crate::ds_qte_geometry::last_swipe_center(env, hud, 180)
                 .unwrap_or((240.0, 160.0));
+            let angle = crate::ds_qte_geometry::last_swipe_angle(env)
+                .unwrap_or(90.0)
+                .to_radians();
+            let (dx, dy) = (angle.sin() * 45.0, angle.cos() * 45.0);
             crate::window::request_legacy_qte_drag(
-                center.0 - 40.0,
-                center.1,
-                center.0 + 40.0,
-                center.1,
+                center.0 - dx,
+                center.1 - dy,
+                center.0 + dx,
+                center.1 + dy,
             );
             Some(format!(
                 "[DSqte] grapple stage {}: drag at ({:.0},{:.0})",

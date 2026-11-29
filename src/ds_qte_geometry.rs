@@ -11,6 +11,7 @@ const BL_TRANSLATE:u32=0xeb00_0000|((0x0048_d400-(SITE+12))/4);
 #[derive(Default)] pub(crate) struct State {
     armed:bool,
     swipe:Option<(u32,u64,Bounds)>,
+    swipe_angle:Option<f32>,
     tap:Option<(u32,u32,u32,u32,Bounds)>,
     logged:bool,
     last_stage:Option<(u32,u32,u32)>,
@@ -52,6 +53,7 @@ pub(crate) fn handle_breakpoint(env:&mut Environment)->bool{
     // remain handled by their existing native HUD fields.
     if word(env,regs[7].wrapping_add(4))!=Some(0x0004_02b0){return true;}
     let hud=regs[5];
+    let mut last_angle=0.0f32;
     let capture=(||{
         // RenderGrapple keeps its player in r4, saved by RenderHUDSwipe at
         // r7-12. Do not publish an old animation's hint after leaving state9.
@@ -65,10 +67,14 @@ pub(crate) fn handle_breakpoint(env:&mut Environment)->bool{
         let h=word(env,image.checked_add(0x1c)?)? as f32;
         let angle=f32::from_bits(word(env,regs[7].checked_add(8)?)?);
         let scale=f32::from_bits(word(env,regs[7].checked_add(12)?)?);
+        last_angle=angle;
         bounds::swipe(f32::from_bits(regs[1]),f32::from_bits(regs[2]),w,h,scale,angle,sw as f32,sh as f32)
     })();
     let frame=crate::window::DS_FRAME_COUNTER.load(std::sync::atomic::Ordering::Relaxed);
     env.framework_state.opengles.ds_qte_geometry.swipe=capture.map(|b|(hud,frame,b));
+    if capture.is_some() {
+        env.framework_state.opengles.ds_qte_geometry.swipe_angle=Some(last_angle);
+    }
     if let Some(b)=capture {
         // Render callback supplies the current, already-clamped native anchor
         // before the original DrawImage. This can publish in the same frame.
@@ -89,6 +95,20 @@ pub(crate) fn observe_stage(env:&mut Environment,player:u32,state:u32,grapple:u3
         env.framework_state.opengles.ds_qte_geometry.last_stage=Some(value);
         crate::ds_diagnostics::event("native_qte_stage",[state as u64,stage as u64,crate::window::DS_FRAME_COUNTER.load(std::sync::atomic::Ordering::Relaxed),0]);
     }
+}
+/// Angle (degrees, atan2(dx,dy)) of the most recent swipe prompt, so a host
+/// drag can follow the arrow instead of guessing a direction.
+pub(crate) fn last_swipe_angle(env:&Environment)->Option<f32>{
+    env.framework_state.opengles.ds_qte_geometry.swipe_angle
+}
+/// Last captured swipe box even when the draw is a few frames old - the
+/// input path runs between draws, so the strict two-frame window is too
+/// tight to aim a host drag at.
+pub(crate) fn last_swipe_center(env:&Environment,hud:u32,max_age:u64)->Option<(f32,f32)>{
+    let state=&env.framework_state.opengles.ds_qte_geometry;
+    let (owner,frame,b)=state.swipe?;
+    let now=crate::window::DS_FRAME_COUNTER.load(std::sync::atomic::Ordering::Relaxed);
+    (owner==hud&&now.saturating_sub(frame)<=max_age).then_some((b.x,b.y))
 }
 pub(crate) fn swipe(env:&Environment,hud:u32)->Option<Bounds>{
     let state=&env.framework_state.opengles.ds_qte_geometry;
