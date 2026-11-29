@@ -17,6 +17,7 @@ pub enum Command {
     DirectionKey { slot: usize, down: bool },
     TestPadButton(String,bool),
     TestPadAxis(String,i16),
+    TestMouse { x: f32, y: f32, click: bool },
     Fire(u8),
     Release,
     Cancel,
@@ -78,6 +79,14 @@ impl Inbox {
                     let slot=["W","A","S","D","UP","LEFT","DOWN","RIGHT","SPACE","E","G","B","LCTRL","RCTRL","Z"].iter().position(|key|*key==args[1]).ok_or("unsupported test key")?;
                     Command::DirectionKey {slot,down:args[0]=="down"}
                 }
+            }
+            "mouse" if args.len() == 3 && (args[0] == "move" || args[0] == "click") => {
+                let x = args[1].parse::<f32>().map_err(|_| "invalid coordinate")?;
+                let y = args[2].parse::<f32>().map_err(|_| "invalid coordinate")?;
+                if !x.is_finite() || !y.is_finite() || !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
+                    return Err("coordinate outside normalized surface".into());
+                }
+                Command::TestMouse { x, y, click: args[0] == "click" }
             }
             "tap-unit" | "down-unit" | "move-unit" | "up-unit" if args.len() == 2 => {
                 let x = args[0].parse::<f32>().map_err(|_| "invalid coordinate")?;

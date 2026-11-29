@@ -1449,6 +1449,27 @@ impl Window {
                     },
                     Command::Fire(mode)=>ds_fire_control::enqueue(ds_fire_control::Input::Fire(ds_fire_control::Source::Diagnostic,match mode {1=>Some(false),2=>Some(true),_=>None})),
                     Command::Release=>ds_fire_control::enqueue(ds_fire_control::Input::Release(ds_fire_control::Source::Diagnostic)),
+                    Command::TestMouse{x,y,click}=>{
+                        let (win_w,win_h)=self.window.size();
+                        let px=(x*win_w as f32).round() as i32;
+                        let py=(y*win_h as f32).round() as i32;
+                        let timestamp=unsafe{sdl2_sys::SDL_GetTicks()};
+                        let window_id=self.window.id();
+                        let motion=sdl2::event::Event::MouseMotion{timestamp,window_id,which:0,
+                            mousestate:sdl2::mouse::MouseState::from_sdl_state(0),
+                            x:px,y:py,xrel:0,yrel:0};
+                        if let Err(error)=self._sdl_ctx.event().and_then(|events|events.push_event(motion)){echo!("[DScontrol] mouse enqueue failed: {}",error);}
+                        if click {
+                            for down in [true,false] {
+                                let event=if down{
+                                    sdl2::event::Event::MouseButtonDown{timestamp,window_id,which:0,mouse_btn:sdl2::mouse::MouseButton::Left,clicks:1,x:px,y:py}
+                                }else{
+                                    sdl2::event::Event::MouseButtonUp{timestamp,window_id,which:0,mouse_btn:sdl2::mouse::MouseButton::Left,clicks:1,x:px,y:py}
+                                };
+                                if let Err(error)=self._sdl_ctx.event().and_then(|events|events.push_event(event)){echo!("[DScontrol] mouse enqueue failed: {}",error);}
+                            }
+                        }
+                    },
                     Command::TestPadButton(name,down)=>self.ds_test_pad_input(&name,Some(down),None),
                     Command::TestPadAxis(name,value)=>self.ds_test_pad_input(&name,None,Some(value)),
                     Command::Cancel=>self.ds_cancel_inputs(),
