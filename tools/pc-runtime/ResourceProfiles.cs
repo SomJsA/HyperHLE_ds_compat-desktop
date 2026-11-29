@@ -52,7 +52,7 @@ namespace DeadSpaceResources
         internal string Describe(bool english)
         {
             string support = Id == "current" ? (english ? "Most fully adapted: 1.3.34." : "开发者推荐：1.3.34 的适配最完整。")
-                : Adapted ? (english ? "Recognized legacy edition. The Native PC camera and movement option selects this edition's gameplay layout after the runtime verifies the loaded executable. Menu, HUD, and combat coverage varies by edition. HD language banks and host fonts are available. Full gameplay and chapter-by-chapter verification is ongoing." : "已识别的旧版。启用原生视角与移动后，运行时核验已加载的可执行文件，并选择对应版本的输入布局。菜单、HUD 及战斗的适配程度因版本而异。可用高清语言库和宿主字体，完整游戏流程仍在逐版、逐章验收。")
+                : Adapted ? (english ? "Recognized legacy edition. The Native PC camera and movement option selects this edition's gameplay layout after the runtime verifies the loaded executable. Menu, HUD, and combat coverage varies by edition. The HD text layer loads its language bank, but its text hooks currently support only 1.3.34; these editions keep the original in-game text. Full gameplay and chapter-by-chapter verification is ongoing." : "已识别的旧版。启用原生视角与移动后，运行时核验已加载的可执行文件，并选择对应版本的输入布局。菜单、HUD 及战斗的适配程度因版本而异。高清文字组件会加载语言库，但文字钩子目前只支持 1.3.34，这些版本仍显示原始游戏文本；完整游戏流程仍在逐版、逐章验收。")
                 : Experimental ? (english ? "This IPA fingerprint is not recognized. Experimental PC controls and HD text are enabled by default for a trial; turn either off if it does not work." : "未识别此 IPA 指纹；默认试用实验性 PC 操作和高清文字组件，遇到问题可分别关闭。")
                 : (english ? "Not yet adapted or verified. Experimental native resources only; do not assume this package is supported." : "尚未适配或验证；仅尝试原生资源，不代表此构建已兼容。");
             return Name + "\r\n" + support
