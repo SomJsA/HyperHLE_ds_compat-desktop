@@ -964,7 +964,12 @@ fn ds_try_current_prompt_gesture(env: &mut Environment) -> Option<String> {
     let (hud, player) = ds_current_hud_player(env)?;
     let player_state: u32 = env.mem.read(ConstPtr::from_bits(player + 0x208));
     if matches!(player_state, 9 | 10) && !crate::ds_frontend_profile::is_current(env) {
-        return Some("[DSqte] legacy grapple/swarm uses the native touch gesture".to_owned());
+        // The legacy builds expose no grapple event ABI in this profile, but
+        // their QTE prompt is an ordinary native touch target. Ask the host
+        // to tap the prompt (pointer position when the user moved it, else
+        // the prompt centre) so E does something instead of only logging.
+        crate::window::request_legacy_qte_tap();
+        return Some("[DSqte] legacy grapple/swarm: synthesized native tap".to_owned());
     }
     // OnEvent (0x54a50) routes state 10 to the separate swarm handler.
     if player_state == 10 {

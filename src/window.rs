@@ -1217,6 +1217,34 @@ fn ds_tap_hold() -> u64 {
         .max(1)
 }
 
+/// Set by the guest-side QTE handler when a legacy grapple/swarm prompt is
+/// active and the user pressed E. The host turns it into one scripted tap
+/// on the next frame (pointer position if the user moved it, else centre).
+static DS_LEGACY_QTE_TAP: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static DS_LEGACY_QTE_TAP_POINT: std::sync::Mutex<Option<(f32, f32)>> =
+    std::sync::Mutex::new(None);
+
+pub(crate) fn request_legacy_qte_tap() {
+    DS_LEGACY_QTE_TAP.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Host position (drawable pixels) recorded for the prompt tap; the menu
+/// pointer updates it while a QTE owns the screen.
+pub(crate) fn set_legacy_qte_point(point: Option<(f32, f32)>) {
+    if let Ok(mut slot) = DS_LEGACY_QTE_TAP_POINT.lock() {
+        *slot = point;
+    }
+}
+
+fn take_legacy_qte_tap() -> Option<(f32, f32)> {
+    if !DS_LEGACY_QTE_TAP.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    let point = DS_LEGACY_QTE_TAP_POINT.lock().ok().and_then(|slot| *slot);
+    Some(point.unwrap_or((240.0, 160.0)))
+}
+
 pub struct Window {
     ds_held_touches: ds_held_inputs::HeldTouches<FingerId>,
     _sdl_ctx: sdl2::Sdl,
@@ -4809,6 +4837,24 @@ impl Window {
     fn ds_menu_pointer_tick(&mut self, options: &Options) {
         let dt = self.ds_menu_pointer_tick.elapsed().as_secs_f32().min(0.1);
         self.ds_menu_pointer_tick = Instant::now();
+        // A legacy grapple/swarm prompt has no engine ABI in these profiles,
+        // so the E press becomes one native tap on the prompt position (the
+        // pointer when the user moved it, otherwise the prompt centre).
+        if let Some((x, y)) = take_legacy_qte_tap() {
+            let (vx, vy, vw, vh) = self.viewport();
+            let (out_w, out_h) = size_for_orientation(
+                self.device_family,
+                self.device_orientation,
+                NonZeroU32::new(1).unwrap(),
+            );
+            let tx = (x - vx as f32) / vw.max(1) as f32 * out_w as f32;
+            let ty = (y - vy as f32) / vh.max(1) as f32 * out_h as f32;
+            echo!("[DSqte] legacy prompt tap queued at ({:.0},{:.0})", tx, ty);
+            self.ds_queue_action(format!("tap {:.1} {:.1} 3", tx, ty));
+        }
+        if let Some((x, y)) = self.ds_menu_pointer {
+            set_legacy_qte_point(Some((x, y)));
+        }
         {
             use std::sync::atomic::{AtomicU8, Ordering};
             static LAST: AtomicU8 = AtomicU8::new(255);
