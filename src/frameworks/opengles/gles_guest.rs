@@ -6341,7 +6341,17 @@ fn glClear(env: &mut Environment, mask: GLbitfield) {
             } else {
                 u64::MAX
             };
-            if key != LAST_QTE_STAGE.load(std::sync::atomic::Ordering::Relaxed) {
+            // Swarm ticks (full-body clingers) need repeated taps, while the
+            // grapple stages only want one input per stage. Drive the swarm at
+            // roughly one tap every three frames.
+            let swarm = state == 10;
+            let due = if swarm {
+                crate::window::DS_FRAME_COUNTER.load(std::sync::atomic::Ordering::Relaxed) % 3
+                    == 0
+            } else {
+                key != LAST_QTE_STAGE.load(std::sync::atomic::Ordering::Relaxed)
+            };
+            if due {
                 LAST_QTE_STAGE.store(key, std::sync::atomic::Ordering::Relaxed);
                 if key != u64::MAX {
                     if let Some(message) = ds_try_current_prompt_gesture(env) {
