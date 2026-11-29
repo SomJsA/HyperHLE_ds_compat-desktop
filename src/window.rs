@@ -1240,13 +1240,21 @@ pub(crate) fn request_legacy_qte_tap() {
 /// performs the swipe). Used by the post-swipe grapple stages.
 static DS_QTE_DRAG_REQUEST: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+static DS_QTE_DRAG_POINTS: std::sync::Mutex<Option<(f32, f32, f32, f32)>> =
+    std::sync::Mutex::new(None);
 
-pub(crate) fn request_legacy_qte_drag() {
+pub(crate) fn request_legacy_qte_drag(x1: f32, y1: f32, x2: f32, y2: f32) {
+    if let Ok(mut slot) = DS_QTE_DRAG_POINTS.lock() {
+        *slot = Some((x1, y1, x2, y2));
+    }
     DS_QTE_DRAG_REQUEST.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
-fn take_qte_drag() -> bool {
-    DS_QTE_DRAG_REQUEST.swap(false, std::sync::atomic::Ordering::Relaxed)
+fn take_qte_drag() -> Option<(f32, f32, f32, f32)> {
+    if !DS_QTE_DRAG_REQUEST.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    DS_QTE_DRAG_POINTS.lock().ok().and_then(|slot| *slot)
 }
 
 /// Host position (drawable pixels) recorded for the prompt tap; the menu
@@ -4878,17 +4886,19 @@ impl Window {
         } else {
             set_legacy_qte_point(None);
         }
-        if take_qte_drag() {
+        if let Some((x1, y1, x2, y2)) = take_qte_drag() {
             let base = DS_FRAME_COUNTER.load(std::sync::atomic::Ordering::Relaxed) + 1;
+            let mid_x = (x1 + x2) * 0.5;
+            let mid_y = (y1 + y2) * 0.5;
             for (offset, action) in [
-                (0u64, "down 120 80"),
-                (2, "move 170 130"),
-                (4, "move 220 180"),
-                (6, "up 220 180"),
+                (0u64, format!("down {x1:.1} {y1:.1}")),
+                (2, format!("move {mid_x:.1} {mid_y:.1}")),
+                (4, format!("move {x2:.1} {y2:.1}")),
+                (6, format!("up {x2:.1} {y2:.1}")),
             ] {
-                self.ds_script.push((base + offset, action.to_string()));
+                self.ds_script.push((base + offset, action));
             }
-            echo!("[DSqte] queued native touch drag for grapple stage");
+            echo!("[DSqte] queued native drag ({x1:.0},{y1:.0})->({x2:.0},{y2:.0})");
         }
         if let Some((x, y)) = take_legacy_qte_tap() {
             let (vx, vy, vw, vh) = self.viewport();
