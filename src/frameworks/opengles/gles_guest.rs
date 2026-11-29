@@ -996,12 +996,15 @@ fn ds_try_current_prompt_gesture(env: &mut Environment) -> Option<String> {
     let grapple_state: u32 = env
         .mem
         .read(crate::mem::ConstPtr::<u32>::from_bits(player + 0x37c));
+    if std::env::var("TOUCHHLE_DS_QTE_TRACE").as_deref() == Ok("1") {
+        echo!("[DSqte-trace] player_state={} grapple_state={}", player_state, grapple_state);
+    }
     match if player_state == 9 {
         grapple_state
     } else {
         u32::MAX
     } {
-        5 => {
+        0 | 2 | 3 | 4 | 5 => {
             // Mirror GameObjectPlayable::OnGrappleEvent's SingleTap branch:
             // ask the grapple target for its current tap slot, then publish the
             // corresponding internal event value directly to +0x3ec.
@@ -1066,6 +1069,9 @@ fn ds_try_current_prompt_gesture(env: &mut Environment) -> Option<String> {
             ))
         }
         _ => {
+            if player_state == 9 {
+                return None;
+            }
             let swipe_override: u8 = env
                 .mem
                 .read(crate::mem::ConstPtr::<u8>::from_bits(hud + 0x1c4));
