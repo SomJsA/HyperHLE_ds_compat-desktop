@@ -13,11 +13,17 @@ namespace DeadSpaceUi
 {
     internal static class ReleaseChannel
     {
+#if R09_PRIVATE_CANDIDATE
+        internal const string Repository = "SomJsA/DeadSpaceLegacy-R0.9";
+        internal const string CurrentTag = "r0.9-rc1";
+        internal const string ReleaseUrl = ProjectUrl + "/releases";
+#else
         internal const string Repository = "SomJsA/HyperHLE_ds_compat-pc";
-        internal const string ProjectUrl = "https://github.com/" + Repository;
-        internal const string ReleaseUrl = ProjectUrl + "/releases/latest";
-        internal const string ApiUrl = "https://api.github.com/repos/" + Repository + "/releases/latest";
         internal const string CurrentTag = "20261115-r4.9-pre";
+        internal const string ReleaseUrl = ProjectUrl + "/releases/latest";
+#endif
+        internal const string ProjectUrl = "https://github.com/" + Repository;
+        internal const string ApiUrl = "https://api.github.com/repos/" + Repository + "/releases/latest";
 
         internal sealed class Result { internal string State, Tag; }
         private static Result FromTag(string tag)
@@ -147,6 +153,10 @@ namespace DeadSpaceUi
             AddLink("SomJs · GitHub", "https://github.com/SomJsA");
             AddLink("死亡空间贴吧汉化组 / Dead Space Tieba translation team", "https://tieba.baidu.com/wxf/341915?kw=%E6%AD%BB%E4%BA%A1%E7%A9%BA%E9%97%B4&fr=sharewise");
             Add("原版 credits_list 制作名单保留。Dead Space 与游戏素材归 Electronic Arts 所有；各组件按各自许可证提供。", "The original credits_list is retained. Dead Space and its game assets belong to Electronic Arts; each component retains its own license.", 9, false);
+#if R09_PRIVATE_CANDIDATE
+            Add("当前候选 " + ReleaseChannel.CurrentTag, "Current candidate " + ReleaseChannel.CurrentTag, 13, true);
+            AddLink("查看私有候选 / Open private candidates", ReleaseChannel.ReleaseUrl);
+#else
             Add("检查 GitHub 更新", "GitHub updates", 13, true);
             Add("当前版本："+ReleaseChannel.CurrentTag, "Current version: "+ReleaseChannel.CurrentTag, 10, false);
             Add("R4.9 预发布 · IPA 适配表 / R4.9 prerelease · IPA compatibility matrix", "R4.9 预发布 · IPA 适配表 / R4.9 prerelease · IPA compatibility matrix", 12, true);
@@ -169,6 +179,7 @@ namespace DeadSpaceUi
             check.AutoSize = true; check.MinimumSize = new Size(140,36); check.FlatStyle = FlatStyle.Flat; check.Click += delegate { CheckUpdates(); }; content.Controls.Add(check);
             AddLink("查看发布页 / Open releases", ReleaseChannel.ReleaseUrl);
             Add("仅提示，不自动下载或安装。私有仓库未授权时会说明无法检查。", "Notifications only; no automatic downloads or installation. Private repositories without access are reported as unavailable.", 9, false);
+#endif
             content.SizeChanged += delegate { foreach (Control c in content.Controls) if (c is Label) c.MaximumSize = new Size(Math.Max(120,content.ClientSize.Width-content.Padding.Horizontal-8),0); };
             ApplyLanguage();
         }
@@ -195,8 +206,10 @@ namespace DeadSpaceUi
         }
         internal void StartAutomaticCheck()
         {
+#if !R09_PRIVATE_CANDIDATE
             if (started || Environment.GetEnvironmentVariable("TOUCHHLE_UPDATE_CHECK")=="0") return;
             started=true; CheckUpdates();
+#endif
         }
         private void CheckUpdates()
         {

@@ -1,6 +1,13 @@
-param([Parameter(Mandatory=$true)][string]$OutputDirectory)
+param(
+    [Parameter(Mandatory=$true)][string]$OutputDirectory,
+    [ValidateSet('x64', 'anycpu')][string]$Platform = 'x64',
+    [switch]$PrivateCandidate
+)
 $ErrorActionPreference = 'Stop'
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+if (!(Test-Path -LiteralPath $compiler)) {
+    $compiler = Join-Path $env:WINDIR 'Microsoft.NET/Framework/v4.0.30319/csc.exe'
+}
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 $output = Join-Path (Resolve-Path $OutputDirectory) 'DeadSpace Launcher.exe'
 # Permanent accepted quit baseline (R7): keep the owned native legacy dialog.
@@ -40,7 +47,9 @@ $visualProfile = Join-Path $PSScriptRoot 'DeadSpace-VisualCompat.ini'
 $poster = Join-Path $PSScriptRoot 'assets/DeadSpace-Poster.png'
 $icon = Join-Path $PSScriptRoot 'assets/DeadSpace.ico'
 if (!(Test-Path -LiteralPath $poster)) { throw 'Launcher poster asset is missing.' }
-& $compiler /nologo /target:winexe /platform:x64 /optimize+ "/win32icon:$icon" "/win32manifest:$PSScriptRoot/Windows.manifest" "/out:$output" "/resource:$poster,DeadSpaceBootstrap.DeadSpace-Poster.png" "/resource:$icon,DeadSpaceBootstrap.DeadSpace.ico" "/resource:$visualProfile,DeadSpaceBootstrap.VisualCompat.ini" /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.IO.Compression.dll /r:System.Web.Extensions.dll "/resource:$hardwareProfile,DeadSpaceBootstrap.HardwareProfiles.json" $sources
+$defines = @()
+if ($PrivateCandidate) { $defines += '/define:R09_PRIVATE_CANDIDATE' }
+& $compiler /nologo /target:winexe "/platform:$Platform" /optimize+ $defines "/win32icon:$icon" "/win32manifest:$PSScriptRoot/Windows.manifest" "/out:$output" "/resource:$poster,DeadSpaceBootstrap.DeadSpace-Poster.png" "/resource:$icon,DeadSpaceBootstrap.DeadSpace.ico" "/resource:$visualProfile,DeadSpaceBootstrap.VisualCompat.ini" /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.IO.Compression.dll /r:System.Web.Extensions.dll "/resource:$hardwareProfile,DeadSpaceBootstrap.HardwareProfiles.json" $sources
 if ($LASTEXITCODE -ne 0) { throw 'Launcher compilation failed.' }
 & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Test-VisualCompatibility.ps1') -LauncherPath $output -OutputDirectory (Join-Path $OutputDirectory 'launcher-build-check') | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Embedded visual compatibility regression check failed.' }

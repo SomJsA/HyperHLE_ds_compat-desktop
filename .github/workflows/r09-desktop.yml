@@ -1,0 +1,142 @@
+name: R0.9 Desktop Candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Candidate platform
+        default: all
+        type: choice
+        options: [all, windows, linux, macos]
+
+permissions:
+  contents: read
+
+jobs:
+  targets:
+    runs-on: ubuntu-slim
+    outputs:
+      include: ${{ steps.matrix.outputs.include }}
+    steps:
+      - id: matrix
+        env:
+          PLATFORM: ${{ inputs.platform }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          import os
+
+          selected = os.environ["PLATFORM"]
+          platforms = [
+              ("windows-x86_64", "windows-2022", "x86_64-pc-windows-msvc"),
+              ("windows-arm64", "windows-11-arm", "aarch64-pc-windows-msvc"),
+              ("linux-x86_64", "ubuntu-22.04", "x86_64-unknown-linux-gnu"),
+              ("linux-arm64", "ubuntu-24.04-arm", "aarch64-unknown-linux-gnu"),
+              ("macos-x86_64", "macos-15-intel", "x86_64-apple-darwin"),
+              ("macos-arm64", "macos-15", "aarch64-apple-darwin"),
+          ]
+          include = [
+              {"package": name, "runner": runner, "target": rust_target}
+              for name, runner, rust_target in platforms
+              if selected == "all" or name.startswith(selected + "-")
+          ]
+          assert include, selected
+          print("include=" + json.dumps(include))
+          PY
+
+  build:
+    needs: targets
+    name: ${{ matrix.package }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.targets.outputs.include) }}
+    env:
+      RUST_TARGET: ${{ matrix.target }}
+      CARGO_BUILD_JOBS: "2"
+      CMAKE_BUILD_PARALLEL_LEVEL: "2"
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Checkout pinned desktop libraries
+        shell: bash
+        run: git -c http.version=HTTP/1.1 submodule update --init --depth 1 --jobs 4 -- vendor/dynarmic vendor/libxml2 vendor/openal-soft vendor/stb
+
+      - name: Install Linux graphics and audio headers
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pkg-config libasound2-dev libpulse-dev libsndio-dev \
+            libdbus-1-dev libudev-dev libx11-dev libxext-dev libxcursor-dev libxi-dev \
+            libxrandr-dev libxss-dev libxxf86vm-dev libxkbcommon-dev libwayland-dev \
+            wayland-protocols libgl1-mesa-dev libegl1-mesa-dev
+
+      - name: Find Windows ARM64 assembly compiler
+        if: matrix.package == 'windows-arm64'
+        shell: pwsh
+        run: |
+          if (Get-Command clang.exe -ErrorAction SilentlyContinue) { exit 0 }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $installation = & $vswhere -latest -products '*' -property installationPath
+          $paths = @(
+            (Join-Path $env:ProgramFiles 'LLVM/bin'),
+            (Join-Path $installation 'VC/Tools/Llvm/ARM64/bin'),
+            (Join-Path $installation 'VC/Tools/Llvm/x64/bin'),
+            (Join-Path $installation 'VC/Tools/Llvm/bin')
+          )
+          $llvm = $paths | Where-Object { Test-Path -LiteralPath "$_/clang.exe" } | Select-Object -First 1
+          if (!$llvm) { throw 'The ARM64 build requires clang.exe for ring.' }
+          $llvm | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Prepare Boost 1.81 headers
+        shell: bash
+        env:
+          BOOST_SHA256: "205666dea9f6a7cfed87c7a6dfbeb52a2c1b9de55712c9c1a87735d7181452b6"
+        run: |
+          archive=boost_1_81_0.tar.gz
+          curl -fSL --retry 3 -o "$archive" "https://archives.boost.io/release/1.81.0/source/$archive"
+          python -c 'import hashlib, os, sys; assert hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest() == os.environ["BOOST_SHA256"]' "$archive"
+          mkdir -p vendor/boost
+          tar -xzf "$archive" -C vendor/boost --strip-components=1 boost_1_81_0/boost
+
+      - name: Build the release runtime
+        shell: bash
+        run: |
+          rustup target add "$RUST_TARGET"
+          rustc -vV
+          cargo build --locked --release --bin touchHLE --target "$RUST_TARGET"
+
+      - name: Build and check Windows launcher
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          PACKAGE_TARGET: ${{ matrix.package }}
+        run: |
+          $platform = if ($env:PACKAGE_TARGET -eq 'windows-arm64') { 'anycpu' } else { 'x64' }
+          .\tools\pc-runtime\Build-Launcher.ps1 -OutputDirectory target/r09-launcher -Platform $platform -PrivateCandidate
+
+      - name: Verify native runtime and package
+        shell: bash
+        env:
+          PACKAGE_TARGET: ${{ matrix.package }}
+        run: |
+          runtime="target/$RUST_TARGET/release/touchHLE"
+          extra=()
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            runtime="$runtime.exe"
+            extra+=(--launcher "target/r09-launcher/DeadSpace Launcher.exe")
+          fi
+          python tools/r09-desktop/package.py "$PACKAGE_TARGET" --runtime "$runtime" --output target/r09-candidate "${extra[@]}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: r0.9-rc1-${{ matrix.package }}
+          path: target/r09-candidate/*
+          if-no-files-found: error
+          retention-days: 14
