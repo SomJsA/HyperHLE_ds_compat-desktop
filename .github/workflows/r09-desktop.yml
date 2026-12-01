@@ -7,7 +7,7 @@ on:
         description: Candidate platform
         default: all
         type: choice
-        options: [all, windows, linux, macos]
+        options: [all, windows, windows-arm64, linux, macos]
 
 permissions:
   contents: read
@@ -38,7 +38,7 @@ jobs:
           include = [
               {"package": name, "runner": runner, "target": rust_target}
               for name, runner, rust_target in platforms
-              if selected == "all" or name.startswith(selected + "-")
+              if selected == "all" or name == selected or name.startswith(selected + "-")
           ]
           assert include, selected
           print("include=" + json.dumps(include))
@@ -111,6 +111,11 @@ jobs:
           rustup target add "$RUST_TARGET"
           rustc -vV
           cargo build --locked --release --bin touchHLE --target "$RUST_TARGET"
+
+      - name: Exercise Windows ARM64 fiber scheduling
+        if: matrix.package == 'windows-arm64'
+        shell: bash
+        run: cargo test --locked --release --target "$RUST_TARGET" --lib host_coroutine::windows_arm64::tests
 
       - name: Build and check Windows launcher
         if: runner.os == 'Windows'

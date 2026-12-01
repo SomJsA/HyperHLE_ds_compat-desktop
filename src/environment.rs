@@ -30,7 +30,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::libc::pthread::cond::pthread_cond_t;
 use crate::window::DeviceFamily;
-use corosensei::{Coroutine, Yielder};
+use crate::host_coroutine::{Coroutine, CoroutineResult, Yielder};
 pub use mutex::{MutexId, MutexType, PTHREAD_MUTEX_DEFAULT};
 use nullable_box::NullableBox;
 
@@ -1089,7 +1089,7 @@ impl Environment {
         }
     }
 
-    /// Add a [corosensei::Yielder] so that it can be used by the passed
+    /// Add a [Yielder] so that it can be used by the passed
     /// Environment in the passed function. This exists to avoid
     /// reannotating all code with an additional lifetime on every use of
     /// Environment.
@@ -1533,8 +1533,8 @@ impl Environment {
             }));
             self = match res {
                 Ok(ret) => match ret {
-                    corosensei::CoroutineResult::Yield(env) => env,
-                    corosensei::CoroutineResult::Return((ret_val, _env)) => {
+                    CoroutineResult::Yield(env) => env,
+                    CoroutineResult::Return((ret_val, _env)) => {
                         return ret_val;
                     }
                 },
@@ -1630,8 +1630,8 @@ impl Environment {
             }));
             self = match res {
                 Ok(ret) => match ret {
-                    corosensei::CoroutineResult::Yield(env) => env,
-                    corosensei::CoroutineResult::Return(env) => {
+                    CoroutineResult::Yield(env) => env,
+                    CoroutineResult::Return(env) => {
                         kill_current_thread = true;
                         env
                     }

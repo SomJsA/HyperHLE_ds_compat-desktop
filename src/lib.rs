@@ -97,6 +97,7 @@ mod ds_player_action_cache;
 pub fn finish_play_diagnostics(normal:bool){ds_diagnostics::finish(normal);}
 mod ds_hardware_benchmark;
 mod font;
+mod host_coroutine;
 mod frameworks;
 mod fs;
 mod gdb;

@@ -320,7 +320,7 @@ impl Environment {
 mod exit_handoff_tests {
     use super::*;
     use crate::environment::{nullable_box::NullableBox, Thread, ThreadBlock};
-    use corosensei::{Coroutine, CoroutineResult};
+    use crate::host_coroutine::{Coroutine, CoroutineResult};
     static TEST_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     // A headless scheduler fixture with real core state. OpenALManager itself
