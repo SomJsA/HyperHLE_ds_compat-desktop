@@ -323,11 +323,13 @@ public:
     cpu->InvalidateCacheRange(start, size);
   }
 
+#if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
   void precompile(touchHLE_Mem* memory, const std::uint32_t* addresses, const bool* thumb,
                   std::size_t count, std::uint32_t cpsr, std::uint32_t fpscr) {
     env.mem = memory;
     cpu->Precompile(addresses, thumb, count, cpsr, fpscr);
   }
+#endif
 
   void swap_context(touchHLE_DynarmicContext *context) {
     touchHLE_DynarmicContext tmp = {cpu->Regs(), cpu->ExtRegs(), cpu->Cpsr(),
@@ -418,11 +420,13 @@ void touchHLE_DynarmicWrapper_invalidate_cache_range(DynarmicWrapper *cpu,
   cpu->invalidate_cache_range(start, size);
 }
 
+#if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
 void touchHLE_DynarmicWrapper_precompile(DynarmicWrapper *cpu, touchHLE_Mem *memory,
                                          const std::uint32_t *addresses, const bool *thumb,
                                          std::size_t count, std::uint32_t cpsr, std::uint32_t fpscr) {
   cpu->precompile(memory, addresses, thumb, count, cpsr, fpscr);
 }
+#endif
 
 std::int32_t touchHLE_DynarmicWrapper_run_or_step(DynarmicWrapper *cpu,
                                                   touchHLE_Mem *mem,

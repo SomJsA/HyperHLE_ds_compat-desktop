@@ -70,6 +70,7 @@ extern "C" {
         start: VAddr,
         size: u32,
     );
+    #[cfg(all(windows, target_arch = "x86_64"))]
     pub fn touchHLE_DynarmicWrapper_precompile(
         cpu: *mut touchHLE_DynarmicWrapper, mem: *mut touchHLE_Mem,
         addresses: *const u32, thumb: *const bool, count: usize,

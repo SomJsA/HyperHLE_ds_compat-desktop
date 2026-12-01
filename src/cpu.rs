@@ -327,6 +327,7 @@ impl Cpu {
         }
     }
 
+    #[cfg(all(windows, target_arch = "x86_64"))]
     pub(crate) fn precompile_blocks(&mut self, mem: &mut Mem, blocks: &[(u32, bool)]) {
         if blocks.is_empty() { return; }
         assert!(self.direct_memory_access_ptr.is_null()
@@ -336,6 +337,38 @@ impl Cpu {
             touchHLE_DynarmicWrapper_precompile(
                 self.dynarmic_wrapper, mem as *mut Mem as *mut touchHLE_Mem,
                 addresses.as_ptr(), thumb.as_ptr(), addresses.len(), self.cpsr(), self.fpscr());
+        }
+    }
+}
+
+#[cfg(all(test, windows, target_arch = "aarch64"))]
+mod windows_arm64_tests {
+    use super::*;
+
+    #[test]
+    fn windows_arm64_executes_guest_instructions() {
+        for direct_memory in [false, true] {
+            let mut mem = Mem::new();
+            mem.set_null_segment_size(0x1000);
+            let mut cpu = if direct_memory {
+                Cpu::new(Some(&mut mem))
+            } else {
+                Cpu::new(None)
+            };
+            // MOV r0,#42; STR r0,[r1]; LDR r2,[r1]; SVC #7.
+            for (i, opcode) in [0xe3a0002a_u32, 0xe5810000, 0xe5912000, 0xef000007]
+                .into_iter()
+                .enumerate()
+            {
+                mem.write(MutPtr::from_bits(0x2000 + 4 * i as u32), opcode);
+            }
+            cpu.set_cpsr(Cpu::CPSR_USER_MODE);
+            cpu.regs_mut()[1] = 0x3000;
+            cpu.regs_mut()[Cpu::PC] = 0x2000;
+            let mut ticks = 100_000;
+            assert!(matches!(cpu.run_or_step(&mut mem, Some(&mut ticks)), CpuState::Svc(7)));
+            assert_eq!(cpu.regs()[2], 42);
+            assert_eq!(mem.read(ConstPtr::<u32>::from_bits(0x3000)), 42);
         }
     }
 }
