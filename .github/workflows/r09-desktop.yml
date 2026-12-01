@@ -112,11 +112,6 @@ jobs:
           rustc -vV
           cargo build --locked --release --bin touchHLE --target "$RUST_TARGET"
 
-      - name: Exercise Windows ARM64 fibers and guest execution
-        if: matrix.package == 'windows-arm64'
-        shell: bash
-        run: cargo test --locked --release --target "$RUST_TARGET" --lib windows_arm64
-
       - name: Build and check Windows launcher
         if: runner.os == 'Windows'
         shell: pwsh
@@ -145,3 +140,8 @@ jobs:
           path: target/r09-candidate/*
           if-no-files-found: error
           retention-days: 14
+
+      - name: Exercise Windows ARM64 fibers and guest execution
+        if: matrix.package == 'windows-arm64'
+        shell: bash
+        run: cargo test --locked --release --target "$RUST_TARGET" --lib windows_arm64

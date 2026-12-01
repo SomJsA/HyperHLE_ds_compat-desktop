@@ -300,13 +300,15 @@ mod tests {
             Icon::Delete,
             Icon::Start,
         ] {
-            let r = icon.pixels();
-            assert!(r[0] + r[2] <= SIZE.0 as f32 && r[1] + r[3] <= SIZE.1 as f32);
-            let (mut vertices, mut uv) = (Vec::new(), Vec::new());
-            sprite(&mut vertices, &mut uv, icon, 10., 20., 14., english, size);
-            assert_eq!(vertices.len(), uv.len());
-            assert_eq!(vertices.len(), 12);
-            assert!(uv.iter().all(|n| *n >= 0. && *n <= 1.));
+            for english in [false, true] {
+                let r = icon.pixels(english);
+                assert!(r[0] + r[2] <= SIZE.0 as f32 && r[1] + r[3] <= SIZE.1 as f32);
+                let (mut vertices, mut uv) = (Vec::new(), Vec::new());
+                sprite(&mut vertices, &mut uv, icon, 10., 20., 14., english, SIZE);
+                assert_eq!(vertices.len(), uv.len());
+                assert_eq!(vertices.len(), 12);
+                assert!(uv.iter().all(|n| *n >= 0. && *n <= 1.));
+            }
         }
     }
 }
