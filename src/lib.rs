@@ -35,8 +35,10 @@ mod ds_savestate;
 mod ds_texid;
 mod ds_texture_mips;
 mod ds_chapter_overlay;
+mod ds_overlay_profile;
 mod ds_frontend_controller;
 mod ds_frontend_profile;
+mod ds_station_profile;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod ds_legacy_input_profile;
 #[cfg(all(windows, target_arch = "x86_64"))]

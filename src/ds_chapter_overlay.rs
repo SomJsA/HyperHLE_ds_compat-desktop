@@ -1,11 +1,10 @@
-//! Android chapter event takeover. Guest timing stays in ChapterPopup; the
-//! Android Canvas view draws independently of GLES/FSR and consumes no touches.
-//! Instruction addresses apply only to the checked Dead Space 1.3.34 binary.
+//! Observe ChapterPopup events and render the title through the host overlay.
 
 #[path = "ds_chapter_policy.rs"]
 mod policy;
 
 use crate::abi::{CallFromHost, GuestFunction};
+use crate::ds_overlay_profile::{Profile, Site, BREAKPOINT};
 use crate::mem::{ConstVoidPtr, MutPtr};
 use crate::Environment;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -16,7 +15,7 @@ static SNAPSHOT: AtomicU64 = AtomicU64::new(0);
 #[derive(Default)]
 pub(crate) struct State {
     checked: bool,
-    armed: bool,
+    profile: Option<&'static Profile>,
     suppressed: bool,
     owner: (u32, u32),
     chapter: Option<u8>,
@@ -55,29 +54,16 @@ pub(crate) fn patch(env: &mut Environment, address: u32, value: u32) {
     env.cpu.invalidate_cache_range(address, 4);
 }
 
-fn suppress(env: &mut Environment, desired: bool) -> bool {
+fn suppress(env: &mut Environment, draw: Site, desired: bool) -> bool {
     let current = env.framework_state.opengles.ds_chapter.suppressed;
     if current == desired {
         return true;
     }
-    let expected = if current {
-        policy::ARM_NOP
-    } else {
-        policy::DRAW_ORIGINAL
-    };
-    if word(env, policy::DRAW_SITE) != Some(expected) {
+    if !draw.matches(env, current) {
         echo!("[DSchapter-native] instruction mismatch; custom display withheld");
         return false;
     }
-    patch(
-        env,
-        policy::DRAW_SITE,
-        if desired {
-            policy::ARM_NOP
-        } else {
-            policy::DRAW_ORIGINAL
-        },
-    );
+    patch(env, draw.address, draw.instruction(desired));
     env.framework_state.opengles.ds_chapter.suppressed = desired;
     echo!(
         "[DSchapter-native] {}",
@@ -102,25 +88,20 @@ pub(crate) fn observe(env: &mut Environment) {
             return;
         }
         env.framework_state.opengles.ds_chapter.checked = true;
-        if word(env, policy::CALL_SITE) != Some(policy::CALL_ORIGINAL)
-            || word(env, policy::DRAW_SITE) != Some(policy::DRAW_ORIGINAL)
-        {
+        let Some(profile) = Profile::identify(env).filter(|profile| profile.chapter.verified(env)) else {
             echo!("[DSchapter-hook] unsupported binary; original chapter drawing retained");
             return;
-        }
-        patch(env, policy::CALL_SITE, policy::CALL_BREAKPOINT);
-        env.framework_state.opengles.ds_chapter.armed = true;
+        };
+        patch(env, profile.chapter.call, BREAKPOINT);
+        env.framework_state.opengles.ds_chapter.profile = Some(profile);
         echo!(
-            "[DSchapter-hook] ready: all 12 chapters; original BL target={:#x}",
-            policy::call_target()
+            "[DSchapter-hook] ready: all 12 chapters; original BL target={:#x} profile={}",
+            profile.chapter.target(), profile.name
         );
     }
-    if !env.framework_state.opengles.ds_chapter.armed {
-        return;
-    }
+    let Some(profile) = env.framework_state.opengles.ds_chapter.profile else { return; };
 
-    let get_hud = GuestFunction::from_addr_and_thumb_flag(0x0003_0474, false);
-    let hud: u32 = get_hud.call_from_host(env, ());
+    let hud = profile.hud(env);
     let world = word(env, hud.saturating_add(4)).unwrap_or(0);
     let phase = word(env, hud.saturating_add(0xdb4)).unwrap_or(0);
     let eligible = env
@@ -163,7 +144,7 @@ pub(crate) fn observe(env: &mut Environment) {
         && READY.load(Ordering::Acquire);
     // Hide across all active phases, including fade-out. On unsupported IDs,
     // missing view/font, reset, or hidden HUD, restore the exact original BL.
-    let patched = suppress(env, show);
+    let patched = suppress(env, profile.chapter.draw, show);
     let value = if show && patched {
         policy::snapshot(
             chapter.unwrap(),
@@ -184,9 +165,8 @@ pub(crate) fn observe(env: &mut Environment) {
 }
 
 pub(crate) fn handle_breakpoint(env: &mut Environment) -> bool {
-    if !env.framework_state.opengles.ds_chapter.armed
-        || env.cpu.regs()[crate::cpu::Cpu::PC] != policy::CALL_SITE
-    {
+    let Some(profile) = env.framework_state.opengles.ds_chapter.profile else { return false; };
+    if env.cpu.regs()[crate::cpu::Cpu::PC] != profile.chapter.call {
         return false;
     }
     let number = wide(env, env.cpu.regs()[1]);
@@ -210,8 +190,7 @@ pub(crate) fn handle_breakpoint(env: &mut Environment) -> bool {
     );
     // Execute the intercepted BL's control-flow semantics. The original method
     // still receives the same arguments and retains all scheduling/side effects.
-    env.cpu.regs_mut()[crate::cpu::Cpu::LR] = policy::CALL_SITE + 4;
-    env.cpu.regs_mut()[crate::cpu::Cpu::PC] = policy::call_target();
+    profile.chapter.replay(env);
     true
 }
 

@@ -13,6 +13,32 @@ pub(crate) enum Binary {
     Ipad1311,
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Legacy {
+    Iphone,
+    Ipad1311,
+    EarlyIpad,
+    World,
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) fn verified_legacy(env: &Environment) -> Option<Legacy> {
+    use crate::ds_legacy_input_profile::LegacyInputProfile;
+    if verified_ipad1311(env) {
+        return Some(Legacy::Ipad1311);
+    }
+    match LegacyInputProfile::identify(
+        env.bundle.bundle_identifier(),
+        env.bundle.bundle_version(),
+        env.bins[0].executable_sha256,
+    )? {
+        LegacyInputProfile::Iphone => Some(Legacy::Iphone),
+        LegacyInputProfile::EarlyIpad => Some(Legacy::EarlyIpad),
+        LegacyInputProfile::World => Some(Legacy::World),
+    }
+}
+
 impl Binary {
     pub(crate) fn loading_wait_vptr(self) -> u32 {
         match self {
@@ -77,6 +103,16 @@ pub(crate) fn is_current(env: &Environment) -> bool {
 
 pub(crate) fn is_ipad1311(env: &Environment) -> bool {
     identify(env) == Some(Binary::Ipad1311)
+}
+
+pub(crate) fn verified_ipad1311(env: &Environment) -> bool {
+    const IMAGES: [[u8; 32]; 2] = [
+        [0x4b, 0xe1, 0xa4, 0x81, 0xca, 0x91, 0x27, 0xdd, 0x11, 0x8a, 0x70, 0x88, 0xb2, 0x81, 0x0f, 0xb1,
+         0xfd, 0x86, 0xe6, 0x92, 0x10, 0xd9, 0x52, 0xf2, 0x48, 0x33, 0x5b, 0x9a, 0x07, 0xb7, 0x97, 0xa6],
+        [0xdf, 0xaf, 0x97, 0x9d, 0x07, 0x26, 0xde, 0x92, 0x5d, 0x80, 0x3c, 0x4b, 0xaa, 0x91, 0x08, 0xac,
+         0xf7, 0xfd, 0xbf, 0xae, 0x22, 0x16, 0x18, 0xb1, 0x1e, 0xc1, 0xb3, 0x15, 0xe9, 0xc9, 0x30, 0x5b],
+    ];
+    is_ipad1311(env) && env.bins[0].executable_sha256.is_some_and(|digest| IMAGES.contains(&digest))
 }
 
 #[cfg(test)]

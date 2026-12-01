@@ -54,9 +54,7 @@ fn locator_layout(env: &Environment) -> Option<LocatorLayout> {
             (0x0004_4adc, 0xe92d_40f0),
             (0x002c_468c, 0xe92d_4080),
         ),
-        0x0002_1f18 if env.bins[0]
-            .executable_sha256
-            .is_some_and(|digest| super::DS_IPAD_COMBAT_IMAGES.contains(&digest)) => (
+        0x0002_1f18 if crate::ds_frontend_profile::verified_ipad1311(env) => (
             (0x0002_c720, 0xe590_01a4),
             (0x0003_c2b8, 0xe92d_40f0),
             (0x002c_52b8, 0xe92d_4080),

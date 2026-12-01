@@ -70,7 +70,7 @@ def main():
             run('csc', [args.csc, '/nologo', '/target:exe', '/out:'+str(program),
                         '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll',
                         pc/'tools/tests/SaveBundleTest.cs',
-                        *[pc/'tools/pc-runtime'/name for name in ['SaveBundle.cs', 'SaveStorage.cs', 'SaveDocument.cs']]])
+                        *[pc/'tools/pc-runtime'/name for name in ['SaveBundle.cs', 'SaveStorage.cs', 'SaveDocument.cs', 'SaveBackup.cs']]])
             all_slots = output/'profile/touchHLE_sandbox/com.ea.deadspace.bv/Documents'
             run('pc-zip-roundtrip', [program, all_slots, output/'pc-roundtrip'])
         else:

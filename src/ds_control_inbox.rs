@@ -77,7 +77,7 @@ impl Inbox {
                 if args[1] == "F" {
                     Command::Action("kinesis".into())
                 } else {
-                    let slot=["W","A","S","D","UP","LEFT","DOWN","RIGHT","SPACE","E","G","B","LCTRL","RCTRL","Z"].iter().position(|key|*key==args[1]).ok_or("unsupported test key")?;
+                    let slot=["W","A","S","D","UP","LEFT","DOWN","RIGHT","SPACE","E","G","B","LCTRL","RCTRL","Z","Q"].iter().position(|key|*key==args[1]).ok_or("unsupported test key")?;
                     Command::DirectionKey {slot,down:args[0]=="down"}
                 }
             }

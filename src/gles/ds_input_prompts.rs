@@ -99,6 +99,21 @@ fn geometry() -> (Vec<f32>, Vec<f32>) {
     let (controls, navigation) = ui::prompt_controls();
     let (mut vertices, mut uv) = (Vec::new(), Vec::new());
     let keyboard=ui::keyboard_hints();
+    let confirm: &[Icon] = if keyboard { &[Icon::E, Icon::Enter] } else { &[Icon::A] };
+    if ui::loading_active() {
+        if ui::loading_prompt_visible() {
+            let icons = std::iter::once(Icon::Press)
+                .chain(confirm.iter().copied())
+                .chain(std::iter::once(Icon::Continue));
+            let width = icons.clone().map(|icon| icon.width(14., english) + 4.).sum::<f32>() - 4.;
+            let mut x = 240. - width / 2.;
+            for icon in icons {
+                sprite(&mut vertices, &mut uv, icon, x, 296., 14., english, size);
+                x += icon.width(14., english) + 4.;
+            }
+        }
+        return (vertices, uv);
+    }
     if ui::pause_menu() {
         let icons: &[Icon] = if keyboard { &[Icon::Escape] } else { &[Icon::Start] };
         let height = 12.;
@@ -111,19 +126,6 @@ fn geometry() -> (Vec<f32>, Vec<f32>) {
             x += icon.width(height, english) + 3.;
         }
         return (vertices, uv);
-    }
-    let confirm:&[Icon]=if keyboard {&[Icon::E,Icon::Enter]}else{&[Icon::A]};
-    // Only draw the host "press … to continue" row where the native frontend
-    // actually replaced the game's own footer (1.3.34 / iPad 1.3.11). The
-    // legacy editions keep the original "Tap to continue" string on screen, so
-    // drawing this row on top of it overlaps two prompts (and the atlas itself
-    // is Chinese-only).
-    if ui::loading_ready() && ui::enabled() {
-        let mut icons=vec![Icon::Press];icons.extend_from_slice(confirm);icons.push(Icon::Continue);
-        let width:f32=icons.iter().map(|icon|icon.width(14., english)+4.).sum::<f32>()-4.;
-        let mut x=240.-width/2.;
-        for icon in icons {sprite(&mut vertices,&mut uv,icon,x,296.,14., english, size);x+=icon.width(14., english)+4.;}
-        return (vertices,uv);
     }
     for (rect,cancel) in controls {
         let icons:&[Icon]=if cancel {if keyboard {&[Icon::Q]}else{&[Icon::X]}}else{confirm};

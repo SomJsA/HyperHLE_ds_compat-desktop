@@ -14,10 +14,12 @@ namespace DeadSpaceBootstrap
         private readonly Dictionary<string, string> fieldPaths = new Dictionary<string, string>(StringComparer.Ordinal);
         private static string Field(string name) { return "dlc_modules/" + name + "/unlocked"; }
         internal string FilePath { get { return path; } }
-        internal SaveSettings(string file)
+        internal string Sha256 { get { return document.Sha256; } }
+        internal SaveSettings(string file) : this(file, File.ReadAllBytes(file)) { }
+        internal SaveSettings(string file, byte[] bytes)
         {
             path = Path.GetFullPath(file);
-            original = File.ReadAllBytes(path);
+            original = bytes;
             document = new SaveDocument(path, original);
             foreach (string name in new[] { "attack", "defense", "loot" })
             {

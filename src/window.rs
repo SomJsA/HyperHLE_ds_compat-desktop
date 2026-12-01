@@ -1031,6 +1031,8 @@ pub(crate) fn ds_native_pointer_enabled() -> bool {
         && std::env::var("TOUCHHLE_DS_SOFTWARE_CURSOR").as_deref() != Ok("0")
 }
 pub(crate) static DS_GAMEPLAY_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(crate) static DS_LEGACY_QTE_ACTIVE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 /// Set once the guest binary is identified as one that has a mapped native
 /// frontend (1.3.34, iPad 1.3.11). Those editions keep their own menu layout;
 /// the host-side menu pointer must stay out of their way.
@@ -1505,7 +1507,7 @@ impl Window {
                         // Queue only into this emulator's SDL event queue. This
                         // is not host keyboard injection and is opt-in via inbox.
                         use sdl2::keyboard::{Keycode as K,Mod,Scancode};
-                        let key=[K::W,K::A,K::S,K::D,K::Up,K::Left,K::Down,K::Right,K::Space,K::E,K::G,K::B,K::LCtrl,K::RCtrl,K::Z][slot];
+                        let key=[K::W,K::A,K::S,K::D,K::Up,K::Left,K::Down,K::Right,K::Space,K::E,K::G,K::B,K::LCtrl,K::RCtrl,K::Z,K::Q][slot];
                         let (timestamp,window_id,keycode,scancode,keymod,repeat)=(0,self.window.id(),Some(key),Scancode::from_keycode(key),Mod::NOMOD,false);
                         let event=if down {sdl2::event::Event::KeyDown {timestamp,window_id,keycode,scancode,keymod,repeat}}
                             else {sdl2::event::Event::KeyUp {timestamp,window_id,keycode,scancode,keymod,repeat}};
@@ -2788,6 +2790,15 @@ impl Window {
                 if !crate::ds_frontend_controller::capture_menu()
                     && !crate::ds_frontend_controller::capture_scene_dialog()
                 {
+                    // LT+R3 uses the physical stick click. The regular R3
+                    // action may be remapped to the canonical locator input.
+                    if matches!(event, E::ControllerButtonDown {
+                        button: sdl2::controller::Button::RightStick, ..
+                    }) && !self.ds_gamepad_cursor_mode && self.ds_controller_lt_pressed()
+                    {
+                        self.ds_start_zero_g_jump("LT+R3");
+                        continue;
+                    }
                     match &mut event {
                         E::ControllerButtonDown { button, .. } | E::ControllerButtonUp { button, .. } => *button = ds_remap_pad(*button, false),
                         _ => {}
@@ -3212,6 +3223,7 @@ impl Window {
                     let action = ds_frontend_pad_action(button).unwrap();
                     let menu = crate::ds_frontend_controller::capture_menu();
                     if menu && action == crate::ds_frontend_controller::Action::Confirm
+                        && !crate::ds_frontend_controller::loading_active()
                         && crate::ds_frontend_controller::menu_cursor().is_none()
                         && self.ds_gamepad_cursor_mode {
                         // Free pointer mode keeps the original touch hit test,
@@ -3243,6 +3255,26 @@ impl Window {
                                 point.y
                             );
                             self.ds_queue_action(format!("tap {} {}", point.x, point.y));
+                        }
+                    }
+                    continue;
+                }
+                E::ControllerButtonDown { button, .. } | E::ControllerButtonUp { button, .. }
+                    if self.ds_menu_pointer_allowed()
+                        && matches!(button, sdl2::controller::Button::DPadUp
+                            | sdl2::controller::Button::DPadDown
+                            | sdl2::controller::Button::DPadLeft
+                            | sdl2::controller::Button::DPadRight) =>
+                {
+                    use sdl2::controller::Button as B;
+                    if matches!(event, E::ControllerButtonDown { .. }) {
+                        let step = self.ds_menu_pointer_step();
+                        match button {
+                            B::DPadUp => self.ds_menu_pointer_nudge(0.0, -step),
+                            B::DPadDown => self.ds_menu_pointer_nudge(0.0, step),
+                            B::DPadLeft => self.ds_menu_pointer_nudge(-step, 0.0),
+                            B::DPadRight => self.ds_menu_pointer_nudge(step, 0.0),
+                            _ => unreachable!(),
                         }
                     }
                     continue;
@@ -3335,7 +3367,7 @@ impl Window {
                     // above consumes them without leaking through an open UI.
                     if matches!(button, sdl2::controller::Button::LeftStick | sdl2::controller::Button::RightStick) {
                         if semantic_down {
-                            if button == sdl2::controller::Button::RightStick
+                            if cfg!(target_os = "android") && button == sdl2::controller::Button::RightStick
                                 && self.ds_controller_lt_pressed()
                             {
                                 self.ds_start_zero_g_jump("LT+R3");
@@ -4797,7 +4829,9 @@ impl Window {
             && std::env::var("TOUCHHLE_DS_MENU_POINTER").as_deref() != Ok("0")
             && ds_native_inputs()
             && !DS_NATIVE_FRONTEND.load(std::sync::atomic::Ordering::Relaxed)
+            && !crate::ds_frontend_controller::has_legacy_focus()
             && !DS_GAMEPLAY_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
+            && !DS_LEGACY_QTE_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     fn ds_menu_pointer_settle(&mut self) -> (f32, f32) {
@@ -4806,6 +4840,10 @@ impl Window {
             vx as f32 + vw as f32 / 2.0,
             vy as f32 + vh as f32 / 2.0,
         ))
+    }
+
+    fn ds_menu_pointer_step(&self) -> f32 {
+        (self.viewport().3 as f32 / 20.0).max(8.0)
     }
 
     fn ds_menu_pointer_nudge(&mut self, dx: f32, dy: f32) {
@@ -4852,16 +4890,20 @@ impl Window {
         match event {
             sdl2::event::Event::KeyDown {
                 keycode: Some(k),
-                repeat: false,
+                repeat,
                 ..
             } => {
-                let step = (self.viewport().3 as f32 / 20.0).max(8.0);
+                let step = self.ds_menu_pointer_step();
                 match *k {
                     K::Up => self.ds_menu_pointer_nudge(0.0, -step),
                     K::Down => self.ds_menu_pointer_nudge(0.0, step),
                     K::Left => self.ds_menu_pointer_nudge(-step, 0.0),
                     K::Right => self.ds_menu_pointer_nudge(step, 0.0),
-                    K::E | K::Return | K::KpEnter => self.ds_menu_pointer_tap(),
+                    K::E | K::Return | K::KpEnter => {
+                        if !repeat {
+                            self.ds_menu_pointer_tap();
+                        }
+                    }
                     _ => return false,
                 }
                 true
@@ -4888,13 +4930,15 @@ impl Window {
         let pointer_fresh = self
             .ds_pointer_moved_at
             .is_some_and(|at| at.elapsed().as_secs_f32() <= 2.5);
-        if pointer_fresh {
-            if let Some((x, y)) = self.ds_menu_pointer {
-                set_legacy_qte_point(Some((x, y)));
-            }
-        } else {
-            set_legacy_qte_point(None);
-        }
+        let (vx, vy, vw, vh) = self.viewport();
+        let pointer = self.ds_menu_pointer.filter(|&(x, y)| {
+            pointer_fresh && (vx as f32..(vx + vw) as f32).contains(&x)
+                && (vy as f32..(vy + vh) as f32).contains(&y)
+        });
+        set_legacy_qte_point(Some(pointer.unwrap_or((
+            vx as f32 + vw as f32 / 2.0,
+            vy as f32 + vh as f32 / 2.0,
+        ))));
         if let Some((x1, y1, x2, y2)) = take_qte_drag() {
             let base = DS_FRAME_COUNTER.load(std::sync::atomic::Ordering::Relaxed) + 1;
             let mid_x = (x1 + x2) * 0.5;

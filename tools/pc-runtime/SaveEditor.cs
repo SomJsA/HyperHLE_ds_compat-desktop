@@ -14,13 +14,23 @@ namespace DeadSpaceBootstrap
         private readonly DataGridView saveGrid = new DataGridView();
         private readonly Label editorSummary = new DeadSpaceUi.UiLanguage.LocalizedLabel();
         private readonly Dictionary<string, string> pendingSaveChanges = new Dictionary<string, string>();
+        private readonly Dictionary<string, SaveFields> pendingUnlocks = new Dictionary<string, SaveFields>(StringComparer.OrdinalIgnoreCase);
+        private readonly Button unlockChapters = new Button();
+        private readonly Button unlockWeapons = new Button();
         private SaveDocument editorDocument;
-        private string editorImportedDirectory;
+        private string editorImportedDirectory, editorImportedProfile;
         private bool populatingSaveGrid;
+
+        private sealed class SaveFields
+        {
+            internal readonly SaveDocument Document;
+            internal readonly Dictionary<string, string> Changes = new Dictionary<string, string>(StringComparer.Ordinal);
+            internal SaveFields(SaveDocument document) { Document = document; }
+        }
 
         private void BuildSaveEditor(Control page)
         {
-            Heading(page, "自由字段修改（下）", "读取后按分组编辑全部可编辑字段；金钱 / 信用点、能量节点和大脉冲可在资源与武器分组中修改。修改前请先导出 ZIP。", 22);
+            Heading(page, "自由字段修改（下）", "先选槽位，再按字段编辑或批量解锁。点击底部「应用」前可预览，写入时会备份整组。", 22);
             foreach (var box in new[] { editorSlot, editorKind, editorGroup }) box.DropDownStyle = ComboBoxStyle.DropDownList;
             editorSlot.Items.AddRange(new[] { "存档 1（00）", "存档 2（01）", "存档 3（02）" });
             editorKind.Items.AddRange(new[] { "检查点", "章节存档", "生存存档", "共享设置 / 内购插件", "共享章节 / 成就" });
@@ -59,9 +69,15 @@ namespace DeadSpaceBootstrap
             var preview = new Button { Text = "预览更改", Location = new Point(30, 526), Size = new Size(140, 32) };
             preview.Click += delegate { PreviewEditorChanges(); }; page.Controls.Add(preview);
             var active = new Button { Text = "返回所选存档位置", Location = new Point(185, 526), Size = new Size(165, 32) };
-            active.Click += delegate { editorImportedDirectory = null; InvalidateEditor(); ReadEditorSave(); }; page.Controls.Add(active);
+            active.Click += delegate { ResetEditorLocation(); ReadEditorSave(); }; page.Controls.Add(active);
             var restore = new Button { Text = "恢复整组备份", Location = new Point(365, 526), Size = new Size(155, 32) };
             restore.Click += delegate { RestoreEditorBackup(); }; page.Controls.Add(restore);
+            unlockChapters.Text = "解锁所选槽位全部章节";
+            unlockChapters.SetBounds(30, 574, 212, 34);
+            unlockChapters.Click += delegate { StageUnlock(true); }; page.Controls.Add(unlockChapters);
+            unlockWeapons.Text = "解锁所选槽位全部武器";
+            unlockWeapons.SetBounds(254, 574, 212, 34);
+            unlockWeapons.Click += delegate { StageUnlock(false); }; page.Controls.Add(unlockWeapons);
             editorSlot.SelectedIndexChanged += delegate { InvalidateEditor(); };
             editorKind.SelectedIndexChanged += delegate { editorSlot.Enabled = editorKind.SelectedIndex < 3; InvalidateEditor(); };
             editorSlot.SelectedIndex = 0; editorKind.SelectedIndex = 0; editorGroup.SelectedIndex = 0;
@@ -80,19 +96,47 @@ namespace DeadSpaceBootstrap
             editorDocument = null; pendingSaveChanges.Clear(); saveGrid.Rows.Clear();
             editorSummary.Text = "文件或位置已切换，请点击读取。";
         }
+        private void ResetEditorLocation()
+        {
+            editorImportedDirectory = null;
+            editorImportedProfile = null;
+            pendingUnlocks.Clear();
+            loadedSave = null;
+            writeSave.Enabled = false;
+            attackPlugin.Enabled = defensePlugin.Enabled = lootPlugin.Enabled = false;
+            InvalidateEditor();
+        }
+        private string EditorDirectory()
+        {
+            if (resourceProfile == null || !resourceProfile.Adapted || String.IsNullOrEmpty(resourceProfile.BundleIdentifier))
+                throw new InvalidDataException("请先选择已识别的 IPA。");
+            return editorImportedDirectory ?? Path.Combine(
+                SaveStorage.ProfilePath(SelectedDataRoot(), resourceProfile.BundleIdentifier), "Documents", "var");
+        }
+        private string EditorProfile()
+        { return editorImportedDirectory == null ? resourceProfile.Id : editorImportedProfile; }
         private string EditorFile()
         {
-            string directory = editorImportedDirectory ?? Path.Combine(SaveStorage.ProfilePath(SelectedDataRoot()), "Documents", "var");
             string[] kinds = { "CheckpointSave.sb", "LevelSave.sb", "SurvivalSave.sb", "settings.sb", "AchievementsSave.sb" };
             int kind = Math.Max(0, editorKind.SelectedIndex);
-            return Path.Combine(directory, kind < 3 ? editorSlot.SelectedIndex.ToString("00", CultureInfo.InvariantCulture) + "_" + kinds[kind] : kinds[kind]);
+            return Path.Combine(EditorDirectory(), kind < 3 ? editorSlot.SelectedIndex.ToString("00", CultureInfo.InvariantCulture) + "_" + kinds[kind] : kinds[kind]);
         }
         private void ReadEditorSave()
         {
             try
             {
                 saveGrid.CancelEdit();
-                pendingSaveChanges.Clear(); editorDocument = new SaveDocument(EditorFile());
+                pendingSaveChanges.Clear();
+                string file = EditorFile();
+                SaveStorage.RequireNoLinks(file);
+                editorDocument = new SaveDocument(file);
+                SaveFields preset;
+                if (pendingUnlocks.TryGetValue(file, out preset))
+                {
+                    if (preset.Document.Sha256 != editorDocument.Sha256)
+                        throw new IOException("已排队的存档发生变化，请撤销后重新读取。");
+                    foreach (var field in preset.Changes) pendingSaveChanges[field.Key] = field.Value;
+                }
                 editorSummary.Text = (editorImportedDirectory == null ? "所选存档位置：" : "实验副本：") + editorDocument.FilePath + "\r\nSHA256 " + editorDocument.Sha256.Substring(0, 16) + "…；仅编辑此文件，读取后保存会检查源文件未变。";
                 if (editorKind.SelectedIndex >= 3) editorGroup.SelectedIndex = editorKind.SelectedIndex == 3 ? 3 : 4;
                 else if (editorKind.SelectedIndex == 2) editorGroup.SelectedIndex = 7;
@@ -155,9 +199,88 @@ namespace DeadSpaceBootstrap
             if (editorDocument == null) throw new InvalidDataException("请先读取存档");
             saveGrid.EndEdit(); return new Dictionary<string, string>(pendingSaveChanges);
         }
+        private void StageUnlock(bool chapters)
+        {
+            try
+            {
+                string directory = EditorDirectory();
+                if (chapters && EditorProfile() == "world-1.0.1")
+                    throw new InvalidDataException("World 1.0.1 使用独立章节测试档。");
+                string slot = editorSlot.SelectedIndex.ToString("00", CultureInfo.InvariantCulture);
+                string[] files = chapters
+                    ? new[] { slot + "_CheckpointSave.sb", slot + "_LevelSave.sb", "AchievementsSave.sb" }
+                    : new[] { slot + "_CheckpointSave.sb", slot + "_LevelSave.sb" };
+                var batch = new List<SaveFields>();
+                foreach (string name in files)
+                {
+                    string file = Path.Combine(directory, name);
+                    SaveStorage.RequireNoLinks(file);
+                    if (!File.Exists(file))
+                    {
+                        if (name.EndsWith("_CheckpointSave.sb", StringComparison.Ordinal))
+                            throw new FileNotFoundException("所选槽位没有检查点。", file);
+                        continue;
+                    }
+                    var document = new SaveDocument(file);
+                    if (editorDocument != null && editorDocument.FilePath.Equals(file, StringComparison.OrdinalIgnoreCase)
+                        && editorDocument.Sha256 != document.Sha256)
+                        throw new IOException("存档变化，请重新读取。");
+                    var edit = new SaveFields(document);
+                    SaveFields staged;
+                    if (pendingUnlocks.TryGetValue(file, out staged))
+                    {
+                        if (staged.Document.Sha256 != document.Sha256) throw new IOException("存档变化，请撤销后重新读取。");
+                        foreach (var field in staged.Changes) edit.Changes.Add(field.Key, field.Value);
+                    }
+                    foreach (var field in document.UnlockFields(chapters)) edit.Changes[field.Key] = field.Value;
+                    if (edit.Changes.Count != 0)
+                    {
+                        document.EditBytes(edit.Changes);
+                        batch.Add(edit);
+                    }
+                }
+                saveGrid.EndEdit();
+                foreach (SaveFields edit in batch)
+                {
+                    pendingUnlocks[edit.Document.FilePath] = edit;
+                    if (editorDocument != null && editorDocument.FilePath.Equals(edit.Document.FilePath, StringComparison.OrdinalIgnoreCase))
+                        foreach (var field in edit.Document.UnlockFields(chapters)) pendingSaveChanges[field.Key] = field.Value;
+                }
+                PopulateSaveGrid();
+                status.Text = batch.Count == 0 ? "所选槽位没有可解锁的字段。" : "解锁已排队。可预览后点击「应用」。";
+            }
+            catch (Exception error) { status.Text = error.Message; }
+        }
+
+        private Dictionary<string, SaveFields> EditorBatch()
+        {
+            var batch = new Dictionary<string, SaveFields>(pendingUnlocks, StringComparer.OrdinalIgnoreCase);
+            if (editorDocument != null)
+            {
+                var changes = EditorChanges();
+                if (changes.Count != 0 || batch.ContainsKey(editorDocument.FilePath))
+                {
+                    var edit = new SaveFields(editorDocument);
+                    foreach (var field in changes) edit.Changes.Add(field.Key, field.Value);
+                    batch[editorDocument.FilePath] = edit;
+                }
+            }
+            return batch;
+        }
         private void PreviewEditorChanges()
         {
-            try { MessageBox.Show(this, editorDocument == null ? "请先读取存档" : editorDocument.Preview(EditorChanges()), "更改预览", MessageBoxButtons.OK, MessageBoxIcon.Information); }
+            try
+            {
+                var previews = new List<string>();
+                foreach (var edit in EditorBatch().Values)
+                {
+                    if (edit.Changes.Count == 0) continue;
+                    string summary = edit.Document.Preview(edit.Changes);
+                    previews.Add(Path.GetFileName(edit.Document.FilePath) + "\r\n" + summary);
+                }
+                MessageBox.Show(this, previews.Count == 0 ? "没有待应用的字段修改。" : String.Join("\r\n\r\n", previews.ToArray()),
+                    "更改预览", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
             catch (Exception error) { status.Text = "更改未通过检查：" + error.Message; }
         }
         private void WriteEditorChanges()
@@ -172,27 +295,52 @@ namespace DeadSpaceBootstrap
                 bool attack = attackPlugin.Checked, defense = defensePlugin.Checked, loot = lootPlugin.Checked;
                 bool pluginChanges = loadedSave != null && (loadedSave.NeedsInitialization ||
                     attack != loadedSave.Enabled("attack") || defense != loadedSave.Enabled("defense") || loot != loadedSave.Enabled("loot"));
-                var backups = new List<string>();
-                var changes = editorDocument == null ? new Dictionary<string, string>() : EditorChanges();
-                if (editorDocument != null && changes.Count != 0) editorDocument.EditBytes(changes);
-                if (pluginChanges) { loadedSave.RequireUnchanged(); loadedSave.EditBytes(attack, defense, loot); }
-                if (editorDocument != null && changes.Count != 0)
+                string directory = EditorDirectory();
+                var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+                var originals = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                var descriptions = new List<string>();
+                foreach (var edit in EditorBatch().Values)
                 {
-                    backups.Add(editorDocument.Write(changes));
-                    ReadEditorSave();
-                    // The shared settings editor above may point at the same file.
-                    // Refresh it after the lower editor writes so the optimistic
-                    // source-hash check does not treat our own write as a conflict.
-                    if (loadedSave != null) ReadCurrentSave();
+                    if (edit.Changes.Count == 0) continue;
+                    string file = edit.Document.FilePath;
+                    if (!Path.GetDirectoryName(file).Equals(directory, StringComparison.OrdinalIgnoreCase))
+                        throw new IOException("存档位置已切换，请重新读取。");
+                    string name = Path.GetFileName(file);
+                    originals.Add(name, edit.Document.Sha256);
+                    files.Add(name, edit.Document.EditBytes(edit.Changes));
+                    descriptions.Add(name + "\r\n" + edit.Document.Preview(edit.Changes));
                 }
                 if (pluginChanges)
                 {
-                    backups.Add(loadedSave.Write(attack, defense, loot));
-                    ReadCurrentSave();
+                    if (!Path.GetDirectoryName(loadedSave.FilePath).Equals(directory, StringComparison.OrdinalIgnoreCase))
+                        throw new IOException("共享设置位置已切换，请重新读取。");
+                    loadedSave.RequireUnchanged();
+                    const string name = "settings.sb";
+                    byte[] edited;
+                    if (files.TryGetValue(name, out edited))
+                    {
+                        if (originals[name] != loadedSave.Sha256) throw new IOException("共享设置已变化，请重新读取。");
+                        files[name] = new SaveSettings(loadedSave.FilePath, edited).EditBytes(attack, defense, loot);
+                    }
+                    else
+                    {
+                        originals.Add(name, loadedSave.Sha256);
+                        files.Add(name, loadedSave.EditBytes(attack, defense, loot));
+                    }
+                    descriptions.Add(name + " · attack=" + attack + ", defense=" + defense + ", loot=" + loot);
                 }
-                if (backups.Count == 0) throw new InvalidDataException("请先读取存档并修改字段或插件勾选");
-                status.Text = "已应用全部存档修改并重读；自动备份：" + String.Join("；", backups.ToArray());
-                saveStatus.Text = "已应用全部存档修改并重读。自动备份：\r\n" + String.Join("\r\n", backups.ToArray());
+                foreach (string name in new List<string>(files.Keys))
+                {
+                    if (new SaveDocument(Path.Combine(directory, name), files[name]).Sha256 != originals[name]) continue;
+                    files.Remove(name);
+                    originals.Remove(name);
+                }
+                string backup = SaveBackup.WriteEdits(directory, files, originals, EditorProfile(), String.Join("\r\n\r\n", descriptions.ToArray()));
+                pendingUnlocks.Clear();
+                if (editorDocument != null) ReadEditorSave();
+                if (loadedSave != null) ReadCurrentSave();
+                status.Text = "已应用并校验 " + files.Count + " 个文件。";
+                saveStatus.Text = "已应用全部存档修改并重读。自动备份：\r\n" + backup;
             }
             catch (Exception error)
             {
@@ -209,6 +357,8 @@ namespace DeadSpaceBootstrap
                 {
                     SaveStorage.RequireStopped();
                     string source = Path.GetDirectoryName(dialog.FileName); SaveStorage.RequireNoLinks(source);
+                    string profile = SaveBackup.ReadProfile(Path.Combine(source, "original.sha256")) ?? "unverified";
+                    EditorDirectory();
                     string target = Path.Combine(SelectedDataRoot(), "editor-imports", Guid.NewGuid().ToString("N"), "var");
                     SaveStorage.RequireNoLinks(target); Directory.CreateDirectory(target);
                     foreach (string file in Directory.GetFiles(source))
@@ -225,7 +375,7 @@ namespace DeadSpaceBootstrap
                                 throw new IOException("备份副本校验失败：" + name);
                         }
                     }
-                    editorImportedDirectory = target; InvalidateEditor(); ReadEditorSave();
+                    ResetEditorLocation(); editorImportedDirectory = target; editorImportedProfile = profile; ReadEditorSave();
                     status.Text = "正在编辑导入副本；原备份和活动存档均保留。副本不会自动用于游戏。";
                 }
                 catch (Exception error) { status.Text = "未导入：" + error.Message; }
@@ -236,9 +386,15 @@ namespace DeadSpaceBootstrap
             using (var dialog = new OpenFileDialog { Filter = "编辑器备份清单|original.sha256", Title = "选择需要恢复的整组备份" })
             {
                 if (dialog.ShowDialog(this) != DialogResult.OK) return;
-                string destination = Path.GetDirectoryName(EditorFile());
-                if (MessageBox.Show(this, "将把备份清单中的全部文件恢复到：\r\n" + destination + "\r\n\r\n会先完整备份当前存档；未列出的文件保留。", "恢复整组存档", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
-                try { string backup = SaveBackup.Restore(dialog.FileName, destination); InvalidateEditor(); ReadEditorSave(); status.Text = "已恢复并校验；恢复前备份：" + backup; }
+                try
+                {
+                    string destination = EditorDirectory();
+                    if (MessageBox.Show(this, "将把备份清单中的全部文件恢复到：\r\n" + destination + "\r\n\r\n会先完整备份当前存档；未列出的文件保留。", "恢复整组存档", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+                    string backup = SaveBackup.Restore(dialog.FileName, destination, EditorProfile());
+                    pendingUnlocks.Clear(); InvalidateEditor(); ReadEditorSave();
+                    if (loadedSave != null) ReadCurrentSave();
+                    status.Text = "已恢复并校验；恢复前备份：" + backup;
+                }
                 catch (Exception error) { status.Text = "恢复失败：" + error.Message; }
             }
         }

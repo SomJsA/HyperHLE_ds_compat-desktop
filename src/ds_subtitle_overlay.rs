@@ -1,8 +1,8 @@
 //! Observe original dialogue timing; replace only mapped subtitle drawing.
 #[path = "ds_subtitle_policy.rs"]
 mod policy;
-use crate::abi::{CallFromHost, GuestFunction};
 use crate::ds_chapter_overlay::{patch, wide, word};
+use crate::ds_overlay_profile::{Profile, Site};
 use crate::Environment;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
@@ -16,7 +16,7 @@ pub(crate) fn text_entry(id: &str) -> Option<u32> { policy::entry(id) }
 #[derive(Default)]
 pub(crate) struct State {
     checked: bool,
-    supported: bool,
+    profile: Option<&'static Profile>,
     suppressed: bool,
     last: Option<(u32, u32, u32, u32)>,
     index: Option<u32>,
@@ -34,17 +34,17 @@ fn track_ids(env: &Environment, begin: u32, end: u32) -> Vec<Result<Option<Strin
     }).collect()
 }
 
-fn suppress(env: &mut Environment, desired: bool) -> bool {
+fn suppress(env: &mut Environment, sites: [Site; 2], desired: bool) -> bool {
     let current = env.framework_state.opengles.ds_subtitle.suppressed;
     if current == desired {
         return true;
     }
-    if !policy::preflight(policy::SITES.map(|(a, _, _)| word(env, a)), current) {
+    if !sites.iter().all(|site| site.matches(env, current)) {
         echo!("[DSsubtitle-native] preflight failed; custom display withheld");
         return false;
     }
-    for (address, original, skip) in policy::SITES {
-        patch(env, address, if desired { skip } else { original });
+    for site in sites {
+        patch(env, site.address, site.instruction(desired));
     }
     env.framework_state.opengles.ds_subtitle.suppressed = desired;
     echo!(
@@ -67,20 +67,19 @@ pub(crate) fn observe(env: &mut Environment) {
         {
             return;
         }
-        let supported = policy::preflight(policy::SITES.map(|(a, _, _)| word(env, a)), false);
+        let profile = Profile::identify(env).filter(|profile| {
+            profile.subtitles.iter().all(|site| site.matches(env, false))
+        });
         let state = &mut env.framework_state.opengles.ds_subtitle;
         state.checked = true;
-        state.supported = supported;
+        state.profile = profile;
         echo!(
-            "[DSsubtitle-hook] supported={} entries=original-unreviewed",
-            supported
+            "[DSsubtitle-hook] supported={} entries=original-unreviewed profile={:?}",
+            profile.is_some(), profile.map(|p| p.name)
         );
     }
-    if !env.framework_state.opengles.ds_subtitle.supported {
-        return;
-    }
-    let hud: u32 =
-        GuestFunction::from_addr_and_thumb_flag(0x0003_0474, false).call_from_host(env, ());
+    let Some(profile) = env.framework_state.opengles.ds_subtitle.profile else { return; };
+    let hud = profile.hud(env);
     let world = if hud >= 0x1000 {
         word(env, hud.saturating_add(4)).unwrap_or(0)
     } else {
@@ -138,7 +137,7 @@ pub(crate) fn observe(env: &mut Environment) {
     let finished=env.mem.get_bytes_fallible(crate::mem::ConstVoidPtr::from_bits(track),1).and_then(|v|v.first()).copied();
     let value=policy::visible_value(state.serial,state.index,finished);
     let desired = (value != 0 || state.replace_track) && READY.load(Ordering::Acquire);
-    let patched = suppress(env, desired);
+    let patched = suppress(env, profile.subtitles, desired);
     let timing=if desired&&patched&&value!=0 {
         let duration=word(env,track.saturating_add(0x24)).zip(word(env,track.saturating_add(0x28)))
             .filter(|(a,b)|*a>=0x1000&&b.checked_sub(*a)==end.checked_sub(begin).map(|n|n/20*4))

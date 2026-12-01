@@ -2,6 +2,8 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 #[path = "ds_frontend_native.rs"]
 mod native;
+pub(crate) use native::legacy::{arm as arm_legacy_focus, enabled as has_legacy_focus,
+    identify as legacy_focus_profile, observe as observe_legacy_focus};
 #[path="ds_loading_ui.rs"]
 mod loading;
 
@@ -80,6 +82,7 @@ pub(crate) fn deactivate() {
     INPUT_DEVICE.store(0, Ordering::Relaxed);
     SCENE_ACTION.store(0, Ordering::Relaxed);
     native::reset();
+    native::legacy::reset();
     loading::reset();
 }
 pub(crate) fn activate() {
@@ -147,7 +150,7 @@ pub(crate) fn capture_menu() -> bool {
     // A station modal (store/bench/popup/transition) owns input even though
     // the HUD still reports live gameplay.  GAMEPLAY_READY is deliberately
     // sticky across this transition so it must not short-circuit modal input.
-    if loading::active() || native::modal_active() {
+    if loading::active() || native::modal_active() || native::legacy::active() {
         return true;
     }
     if GAMEPLAY_READY.load(Ordering::Relaxed) {
@@ -184,6 +187,9 @@ pub(crate) fn set_hud_state(state: u32) {
     if !matches!(state, 0 | 1) {
         PAUSE_PENDING.store(false, Ordering::Relaxed);
     }
+}
+pub(crate) fn hud_has_menu() -> bool {
+    matches!(HUD_STATE.load(Ordering::Relaxed), 2..=14)
 }
 fn hud_in_confirm(state: u32) -> bool {
     (8..=13).contains(&state)
@@ -290,11 +296,18 @@ pub(crate) fn queue_menu_action(action: Action) {
     }
     if loading::active() {
         if action==Action::Confirm {loading::queue();}
+    } else if native::modal_active() {
+        native::queue(action);
+    } else if native::legacy::active() {
+        native::legacy::queue(action);
     } else {native::queue(action);}
 }
 pub(crate) fn tick_native(env: &mut crate::Environment) {
     loading::tick(env);
-    if enabled() && !loading::active() {native::tick(env);}
+    if !loading::active() {
+        if enabled() || native::legacy::enabled() {native::tick(env);}
+        if native::legacy::enabled() {native::legacy::tick(env);}
+    }
 }
 pub(crate) fn menu_cursor() -> Option<Point> {
     if loading::active(){return None;}
@@ -302,6 +315,10 @@ pub(crate) fn menu_cursor() -> Option<Point> {
 }
 pub(crate) fn hover(point: Point) {
     if loading::active(){return;}
+    if native::legacy::active() {
+        native::legacy::hide_highlight();
+        return;
+    }
     native::hover(point);
 }
 pub(crate) fn hint_text() -> Option<&'static str> {
@@ -332,7 +349,7 @@ pub(crate) fn overlay() -> Vec<([f32; 12], [f32; 4])> {
         return Vec::new();
     }
     let mut out = Vec::new();
-    if let Some(r) = native::focus_rect().filter(|_|native::modal_active()) {
+    if let Some(r) = native::legacy::highlight().or_else(|| native::focus_rect().filter(|_|native::modal_active())) {
         let x = (r[0] - 1.).clamp(2., 478.);
         let y = (r[1] - 1.).clamp(2., 318.);
         let w = (r[2] + 2.).min(478. - x).max(0.);
@@ -362,7 +379,9 @@ pub(crate) fn observe_loading(env:&crate::Environment, owner:u32){loading::obser
 pub(super) use loading::DRAW_PUSH as LOADING_DRAW_PUSH;
 pub(crate) fn legacy_loading_draw_site(env:&crate::Environment)->Option<u32> {loading::legacy_draw_site(env)}
 pub(crate) fn loading_active()->bool {loading::active()}
-pub(crate) fn loading_ready()->bool {loading::ready()}
+pub(crate) fn loading_prompt_visible() -> bool { loading::show_footer() }
+pub(crate) fn loading_footer_draw_site(env: &crate::Environment) -> Option<u32> { loading::footer_draw_site(env) }
+pub(crate) fn arm_loading_footer() { loading::arm_footer(); }
 pub(crate) fn cancel_loading_input(){loading::cancel();}
 
 pub(crate) fn modal_active()->bool { native::modal_active() }
@@ -375,6 +394,9 @@ pub(crate) fn delete_rect()->Option<[f32;4]> {native::delete_rect()}
 pub(crate) fn prompt_controls() -> (Vec<([f32; 4], bool)>, Option<[f32; 4]>) {
     if hint_text().is_none() || loading::active() {
         return (Vec::new(), None);
+    }
+    if !native::modal_active() && native::legacy::active() {
+        return (native::legacy::action_rects(), native::legacy::navigation_rect());
     }
     (native::action_rects(), native::navigation_rect())
 }
