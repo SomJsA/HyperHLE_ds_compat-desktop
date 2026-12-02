@@ -47,8 +47,8 @@ function Snapshot([string]$Root) {
     $snapshot
 }
 
-function Invoke-Hidden([string]$Program, [string]$Arguments, [string]$Directory, [hashtable]$Extra = @{}) {
-    $process = Start-Process -FilePath $Program -ArgumentList $Arguments -WorkingDirectory $Directory -PassThru -WindowStyle Hidden @Extra
+function Invoke-Hidden([string]$Program, [string]$Arguments, [string]$Directory) {
+    $process = Start-Process -FilePath $Program -ArgumentList $Arguments -WorkingDirectory $Directory -PassThru -WindowStyle Hidden
     try {
         if (-not $process.WaitForExit(180000)) {
             if (-not $process.HasExited) { $process.Kill() }
@@ -241,15 +241,26 @@ try {
     $runtime = Join-Path $program 'Game/touchHLE.exe'
     $stdout = Join-Path $evidence 'runtime-help.out'
     $stderr = Join-Path $evidence 'runtime-help.err'
-    $previousUserData = $env:TOUCHHLE_USER_DATA_DIR
-    try {
-        $env:TOUCHHLE_USER_DATA_DIR = Join-Path $output 'Runtime-Help-Data'
-        Invoke-Hidden $runtime '--help' (Split-Path -Parent $runtime) @{
-            RedirectStandardOutput = $stdout; RedirectStandardError = $stderr
-        }
-    } finally {
-        $env:TOUCHHLE_USER_DATA_DIR = $previousUserData
-    }
+    $probe = @'
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+runtime, user_data, stdout, stderr = map(Path, sys.argv[1:])
+user_data.mkdir()
+with stdout.open("xb") as out, stderr.open("xb") as err:
+    result = subprocess.run(
+        [str(runtime), "--help"], cwd=runtime.parent,
+        env=dict(os.environ, TOUCHHLE_USER_DATA_DIR=str(user_data)),
+        stdout=out, stderr=err, timeout=60, creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+if result.returncode:
+    print(f"Installed runtime --help exited with code {result.returncode}", file=sys.stderr)
+    sys.exit(1)
+'@
+    $probe | & python - $runtime (Join-Path $output 'Runtime-Help-Data') $stdout $stderr
+    if ($LASTEXITCODE -ne 0) { throw 'Installed runtime help probe failed. See runtime-help.err.' }
     if (-not (Select-String -LiteralPath $stdout, $stderr -SimpleMatch 'Usage:' -Quiet)) {
         throw 'Installed runtime did not show its native CLI help.'
     }
