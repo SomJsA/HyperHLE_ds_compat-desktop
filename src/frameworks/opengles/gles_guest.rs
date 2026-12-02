@@ -816,10 +816,71 @@ fn ds_press_kinesis_action(env: &mut Environment) -> Option<(u32, u32, (i32, i32
     ds_press_scene_action(env, 0x10, true)
 }
 
+#[derive(Clone, Copy)]
+struct DsQteLayout {
+    stage: u32,
+    gesture: u32,
+    gesture_vptr: u32,
+    tap_tweaks: u32,
+    tap_value: u32,
+    swarm_project: u32,
+    swarm_event: u32,
+    tap_event_vptr: u32,
+    extent: [u32; 2],
+}
+
+const CURRENT_QTE: DsQteLayout = DsQteLayout {
+    stage: 0x37c,
+    gesture: 0x0004_0cb8,
+    gesture_vptr: 0x00a6_2e58,
+    tap_tweaks: 0x0007_e448,
+    tap_value: 0xbb8,
+    swarm_project: 0x0007_8da4,
+    swarm_event: 0x0003_fc60,
+    tap_event_vptr: 0x00a6_3058,
+    extent: [480, 320],
+};
+
+fn ds_qte_layout(env: &Environment) -> Option<DsQteLayout> {
+    if crate::ds_frontend_profile::is_current(env) {
+        return Some(CURRENT_QTE);
+    }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        // The early profiles already match the mapped ARMv7 SHA-256. The
+        // two newer iPad packages also need their specific slice digest here.
+        return match ds_native_profile(env)?.name {
+            "iphone-armv7-1.0.3" => Some(DsQteLayout {
+                gesture: 0x0003_a8d8, gesture_vptr: 0x0074_3878, tap_tweaks: 0x0007_59ac,
+                swarm_project: 0x0007_0ad8, swarm_event: 0x0003_9880,
+                tap_event_vptr: 0x0074_3a78, ..CURRENT_QTE
+            }),
+            "ipad-armv7-1.0.3/1.3.11" if crate::ds_frontend_profile::verified_ipad1311(env) => Some(DsQteLayout {
+                gesture: 0x0003_20b4, gesture_vptr: 0x0075_b4f8, tap_tweaks: 0x0006_d3c8,
+                swarm_project: 0x0006_84f4, swarm_event: 0x0003_105c,
+                tap_event_vptr: 0x0075_b6f8, extent: [1024, 768], ..CURRENT_QTE
+            }),
+            "ipad-armv7-early-1.0.3" => Some(DsQteLayout {
+                gesture: 0x0005_08d0, gesture_vptr: 0x007a_70a4, tap_tweaks: 0x000a_61e0,
+                swarm_project: 0x0009_fca0, swarm_event: 0x0004_bdc0,
+                tap_event_vptr: 0x007a_720c, extent: [1024, 768], ..CURRENT_QTE
+            }),
+            "world-armv7-1.0.1" => Some(DsQteLayout {
+                stage: 0x35c, gesture: 0x0007_a600, gesture_vptr: 0x006e_3ca8, tap_tweaks: 0x000c_2c60,
+                tap_value: 0xb3c, swarm_project: 0x000b_d4f0, swarm_event: 0x0007_4160,
+                tap_event_vptr: 0x006e_3e10, extent: [480, 320],
+            }),
+            _ => None,
+        };
+    }
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    None
+}
+
 /// Mirror the swarm handler's candidate projection, then let the original
 /// OnGrappleSwarmEvent perform hit testing and detach ONE creature per press.
 /// This uses a real PointerSingleTapEvent (RTTI checked by the game).
-fn ds_swarm_target(env: &mut Environment, player: u32) -> Option<(u32, i32, i32)> {
+fn ds_swarm_target(env: &mut Environment, player: u32, layout: DsQteLayout) -> Option<(u32, i32, i32)> {
     let world: u32 = env.mem.read(ConstPtr::from_bits(player + 0x10));
     if world == 0 {
         return None;
@@ -831,7 +892,7 @@ fn ds_swarm_target(env: &mut Environment, player: u32) -> Option<(u32, i32, i32)
     let projected = env.mem.alloc(12);
     let mut point = None;
     for slot in 0..8u32 {
-        let obj: u32 = env.mem.read(ConstPtr::from_bits(player + 0x3f4 + slot * 8));
+        let obj: u32 = env.mem.read(ConstPtr::from_bits(player + layout.stage + 0x78 + slot * 8));
         if obj == 0 {
             continue;
         }
@@ -855,7 +916,7 @@ fn ds_swarm_target(env: &mut Environment, player: u32) -> Option<(u32, i32, i32)
             continue;
         }
         // ARM aggregate return: output pointer precedes this and position.
-        let _: () = GuestFunction::from_addr_and_thumb_flag(0x00078da4, false)
+        let _: () = GuestFunction::from_addr_and_thumb_flag(layout.swarm_project, false)
             .call_from_host(env, (projected.to_bits(), camera, position));
         let x = read_guest_f32(env, projected.to_bits());
         let y = read_guest_f32(env, projected.to_bits() + 4);
@@ -863,8 +924,8 @@ fn ds_swarm_target(env: &mut Environment, player: u32) -> Option<(u32, i32, i32)
         if x.is_finite()
             && y.is_finite()
             && z >= 0.0
-            && (0.0..480.0).contains(&x)
-            && (0.0..320.0).contains(&y)
+            && (0.0..layout.extent[0] as f32).contains(&x)
+            && (0.0..layout.extent[1] as f32).contains(&y)
         {
             point = Some((slot, x.round() as i32, y.round() as i32));
             break;
@@ -874,12 +935,12 @@ fn ds_swarm_target(env: &mut Environment, player: u32) -> Option<(u32, i32, i32)
     point
 }
 
-fn ds_press_swarm_target(env: &mut Environment, player: u32) -> String {
-    let Some((slot, x, y)) = ds_swarm_target(env, player) else {
+fn ds_press_swarm_target(env: &mut Environment, player: u32, layout: DsQteLayout) -> String {
+    let Some((slot, x, y)) = ds_swarm_target(env, player, layout) else {
         return "[DSqte] swarm: no visible attached target".into();
     };
     let event = env.mem.alloc(20);
-    for (i, value) in [0x00a63058u32, 1001, x as u32, y as u32, 0]
+    for (i, value) in [layout.tap_event_vptr, 1001, x as u32, y as u32, 0]
         .into_iter()
         .enumerate()
     {
@@ -888,7 +949,7 @@ fn ds_press_swarm_target(env: &mut Environment, player: u32) -> String {
             value,
         );
     }
-    let accepted: u32 = GuestFunction::from_addr_and_thumb_flag(0x0003fc60, false)
+    let accepted: u32 = GuestFunction::from_addr_and_thumb_flag(layout.swarm_event, false)
         .call_from_host(env, (player, event.to_bits()));
     env.mem.free(event);
     format!("[DSqte] swarm tap: slot={slot} point=({x},{y}) accepted={accepted}")
@@ -969,7 +1030,8 @@ fn ds_test_inject_qte_state(env: &mut Environment, state: u32) {
     let Some((_hud, player)) = ds_current_hud_player(env) else { return };
     env.mem.write(crate::mem::MutPtr::<u32>::from_bits(player + 0x208), state);
     if state == 9 {
-        env.mem.write(crate::mem::MutPtr::<u32>::from_bits(player + 0x37c), 5);
+        let stage = ds_qte_layout(env).unwrap_or(CURRENT_QTE).stage;
+        env.mem.write(crate::mem::MutPtr::<u32>::from_bits(player + stage), 5);
     }
     echo!("[DStest-qte] injected player_state={} at player={:#x}", state, player);
 }
@@ -981,23 +1043,22 @@ fn ds_try_current_prompt_gesture(env: &mut Environment) -> Option<String> {
     if std::env::var("TOUCHHLE_DS_TEST_QTE_INJECT").as_deref() == Ok("1") {
         echo!("[DStest-qte] gesture check player={:#x} state={}", player, player_state);
     }
-    if matches!(player_state, 9 | 10) && !crate::ds_frontend_profile::is_current(env) {
-        // The legacy builds expose no grapple event ABI in this profile, but
-        // their QTE prompt is an ordinary native touch target. Ask the host
-        // to tap the prompt (pointer position when the user moved it, else
-        // the prompt centre) so E does something instead of only logging.
+    let layout = ds_qte_layout(env);
+    if matches!(player_state, 9 | 10) && layout.is_none() {
+        // Unrecognized guest layouts retain their original touch fallback.
         crate::window::request_legacy_qte_tap();
         return Some("[DSqte] legacy grapple/swarm: synthesized native tap".to_owned());
     }
+    let layout = layout.unwrap_or(CURRENT_QTE);
     // OnEvent (0x54a50) routes state 10 to the separate swarm handler.
     if player_state == 10 {
-        return Some(ds_press_swarm_target(env, player));
+        return Some(ds_press_swarm_target(env, player, layout));
     }
     let grapple_state: u32 = env
         .mem
-        .read(crate::mem::ConstPtr::<u32>::from_bits(player + 0x37c));
+        .read(crate::mem::ConstPtr::<u32>::from_bits(player + layout.stage));
     if std::env::var("TOUCHHLE_DS_QTE_TRACE").as_deref() == Ok("1") {
-        echo!("[DSqte-trace] player_state={} grapple_state={}", player_state, grapple_state);
+        echo!("[DSqte-trace] player_state={} grapple_state={} native_gesture={:#010x}", player_state, grapple_state, layout.gesture);
     }
     match if player_state == 9 {
         grapple_state
@@ -1008,34 +1069,28 @@ fn ds_try_current_prompt_gesture(env: &mut Environment) -> Option<String> {
             // Mirror GameObjectPlayable::OnGrappleEvent's SingleTap branch:
             // ask the grapple target for its current tap slot, then publish the
             // corresponding internal event value directly to +0x3ec.
-            let grapple: u32 = env
-                .mem
-                .read(crate::mem::ConstPtr::<u32>::from_bits(player + 0x384));
+            let grapple = ds_read_aim_word(env, player + layout.stage + 8).unwrap_or(0);
             if grapple == 0 {
                 return Some("[DSqte] tap state, but grapple target is null".to_string());
             }
-            let vptr: u32 = env
-                .mem
-                .read(crate::mem::ConstPtr::<u32>::from_bits(grapple));
+            let vptr = ds_read_aim_word(env, grapple).unwrap_or(0);
             if vptr == 0 {
                 return Some("[DSqte] tap state, but grapple vtable is null".to_string());
             }
-            let get_slot: u32 = env
-                .mem
-                .read(crate::mem::ConstPtr::<u32>::from_bits(vptr + 0x34));
+            let get_slot = ds_read_aim_word(env, vptr + 0x34).unwrap_or(0);
             if get_slot == 0 {
                 return Some("[DSqte] tap state, but tap-slot method is null".to_string());
             }
             let slot_method = GuestFunction::from_addr_and_thumb_flag(get_slot, get_slot & 1 != 0);
             let selected: u32 = slot_method.call_from_host(env, (grapple,));
-            let globals = GuestFunction::from_addr_and_thumb_flag(0x0007e448, false);
+            let globals = GuestFunction::from_addr_and_thumb_flag(layout.tap_tweaks, false);
             let base: u32 = globals.call_from_host(env, ());
-            let event_addr = base + if selected == 0 { 0xbb8 } else { 0xbbc };
+            let event_addr = base + layout.tap_value + if selected == 0 { 0 } else { 4 };
             let event_value: u32 = env
                 .mem
                 .read(crate::mem::ConstPtr::<u32>::from_bits(event_addr));
             env.mem.write(
-                crate::mem::MutPtr::<u32>::from_bits(player + 0x3ec),
+                crate::mem::MutPtr::<u32>::from_bits(player + layout.stage + 0x70),
                 event_value,
             );
             Some(format!(
@@ -1048,8 +1103,9 @@ fn ds_try_current_prompt_gesture(env: &mut Environment) -> Option<String> {
             // grapple afterwards. Try a real host tap on the prompt instead of
             // an internal gesture event, which is what a player can do with
             // the mouse.
+            let [width, height] = layout.extent;
             let center = crate::ds_qte_geometry::last_swipe_center(env, hud, 180)
-                .unwrap_or((240.0, 160.0));
+                .unwrap_or((width as f32 / 2.0, height as f32 / 2.0));
             let angle = crate::ds_qte_geometry::last_swipe_angle(env)
                 .unwrap_or(90.0)
                 .to_radians();
@@ -1074,7 +1130,11 @@ fn ds_try_current_prompt_gesture(env: &mut Environment) -> Option<String> {
             // not atan2f(dy, dx). State 7 needs a LEFT swipe (-90 degrees).
             // The post-swipe states (0/2/3/4) reuse these two directions so a
             // second stage can be exercised; 2/4 use the left swipe.
-            let words = ds_qte::grapple_swipe(grapple_state).unwrap();
+            if !ds_read_aim_word(env, player + layout.stage + 8).is_some_and(|target| target != 0) {
+                return Some("[DSqte] swipe state, but grapple target is null".into());
+            }
+            let mut words = ds_qte::grapple_swipe(grapple_state).unwrap();
+            words[0] = layout.gesture_vptr as i32;
             let (sx, sy, ex, ey) = (words[3], words[4], words[5], words[6]);
             let event = env.mem.alloc(0x1c);
             for (i, value) in words.into_iter().enumerate() {
@@ -1083,10 +1143,10 @@ fn ds_try_current_prompt_gesture(env: &mut Environment) -> Option<String> {
                     value,
                 );
             }
-            let call = GuestFunction::from_addr_and_thumb_flag(0x00040cb8, false);
+            let call = GuestFunction::from_addr_and_thumb_flag(layout.gesture, false);
             let _: () = call.call_from_host(env, (player, event.to_bits()));
             env.mem.free(event);
-            let after: u32 = env.mem.read(ConstPtr::from_bits(player + 0x37c));
+            let after: u32 = env.mem.read(ConstPtr::from_bits(player + layout.stage));
             Some(format!(
                 "[DSqte] grapple swipe via engine: state={}->{} ({},{})->({},{})",
                 grapple_state, after, sx, sy, ex, ey
@@ -1216,7 +1276,7 @@ fn ds_publish_qte_overlay(env: &mut Environment) {
                 prompt.kind != crate::ds_qte_overlay::PromptKind::Tap
             })
         {
-            if let Some((_slot, x, y)) = ds_swarm_target(env, player) {
+            if let Some((_slot, x, y)) = ds_swarm_target(env, player, CURRENT_QTE) {
                 crate::ds_qte_overlay::publish(Some(crate::ds_qte_overlay::Prompt {
                     x: x as f32,
                     y: y as f32,
@@ -1373,19 +1433,6 @@ const DS_IPAD_COMBAT: DsCombatLayout = DsCombatLayout {
     tweaks_get: 0x0006_d3c8,
 };
 
-const DS_IPAD_COMBAT_IMAGES: [[u8; 32]; 2] = [
-    [
-        0x4b, 0xe1, 0xa4, 0x81, 0xca, 0x91, 0x27, 0xdd, 0x11, 0x8a, 0x70, 0x88, 0xb2, 0x81,
-        0x0f, 0xb1, 0xfd, 0x86, 0xe6, 0x92, 0x10, 0xd9, 0x52, 0xf2, 0x48, 0x33, 0x5b, 0x9a,
-        0x07, 0xb7, 0x97, 0xa6,
-    ],
-    [
-        0xdf, 0xaf, 0x97, 0x9d, 0x07, 0x26, 0xde, 0x92, 0x5d, 0x80, 0x3c, 0x4b, 0xaa, 0x91,
-        0x08, 0xac, 0xf7, 0xfd, 0xbf, 0xae, 0x22, 0x16, 0x18, 0xb1, 0x1e, 0xc1, 0xb3, 0x15,
-        0xe9, 0xc9, 0x30, 0x5b,
-    ],
-];
-
 #[derive(Clone, Copy, Debug)]
 struct DsNativeProfile {
     name: &'static str,
@@ -1493,10 +1540,7 @@ fn ds_native_profile(env: &Environment) -> Option<DsNativeProfile> {
                 rectangle: 0x0075_b918,
                 extent: [1024, 768],
             }),
-            combat: env.bins[0]
-                .executable_sha256
-                .filter(|digest| DS_IPAD_COMBAT_IMAGES.contains(digest))
-                .map(|_| DS_IPAD_COMBAT),
+            combat: crate::ds_frontend_profile::verified_ipad1311(env).then_some(DS_IPAD_COMBAT),
             vector_event_vptr: 0x0075_b4b8,
             vector_guard_addr: Some(0x0075_b4b4),
             vector_guard_value: Some(0x0075_a658),
@@ -1822,15 +1866,21 @@ pub(crate) fn ds_current_hud_player_public(env: &mut Environment) -> Option<(u32
 /// Never gate by chapter or remaining charge: NG+ owns stasis in chapter one,
 /// and an acquired but empty weapon must keep its original failure feedback.
 fn ds_stasis_acquired(env: &mut Environment) -> bool {
-    if ds_read_aim_word(env, 0x0003_0474) != Some(0xe92d_4080)
-        || ds_read_aim_word(env, 0x0003_b080) != Some(0xe590_130c) {
-        return false;
-    }
+    let Some(profile) = ds_native_profile(env) else { return false; };
+    let (slot, vptr) = match profile.name {
+        "iphone-armv7-1.0.3" => (0x30c, 0x0075_9108),
+        "ipad-armv7-early-1.0.3" => (0x30c, 0x007a_4d0c),
+        "world-armv7-1.0.1" => (0x2ec, 0x006e_1914),
+        "ipad-armv7-1.0.3/1.3.11" if crate::ds_frontend_profile::verified_ipad1311(env) => (0x30c, 0x0077_1128),
+        _ if ds_read_aim_word(env, 0x0003_0474) == Some(0xe92d_4080)
+            && ds_read_aim_word(env, 0x0003_b080) == Some(0xe590_130c) => (0x30c, 0x00a7_b2f8),
+        _ => return false,
+    };
     let Some((hud, player)) = ds_current_hud_player(env) else { return false; };
     if ds_read_aim_word(env, hud + 0x234) != Some(0) { return false; }
-    let weapon = ds_read_aim_word(env, player + 0x30c).unwrap_or(0);
+    let weapon = ds_read_aim_word(env, player + slot).unwrap_or(0);
     let acquired = weapon != 0
-        && ds_read_aim_word(env, weapon) == Some(0x00a7_b2f8)
+        && ds_read_aim_word(env, weapon) == Some(vptr)
         && env.mem.get_bytes_fallible(ConstVoidPtr::from_bits(weapon + 0x164), 1)
             .is_some_and(|value| value[0] != 0);
     echo!("[DSshortcut] stasis acquisition player={:#x} weapon={:#x} acquired={} stored_charges={}",
@@ -1838,18 +1888,19 @@ fn ds_stasis_acquired(env: &mut Environment) -> bool {
     acquired
 }
 
-fn ds_station_label(vt:u32)->Option<&'static str> {
-    // These are object vptrs, not __ZTV starts. Itanium ABI stores
-    // __ZTV<Class> + 8 in the object.
-    match vt {
-        0x00a7_b648=>Some("store"),
-        0x00a7_b828=>Some("bench"),
-        0x00a7_eab8=>Some("control"),
-        _=>None,
+fn ds_station_label(layout: &crate::ds_station_profile::Layout, vt: u32) -> Option<&'static str> {
+    if vt == layout.store.vptr {
+        Some("store")
+    } else if vt == layout.bench.vptr {
+        Some("bench")
+    } else if !layout.legacy() && vt == 0x00a7_eab8 {
+        Some("control")
+    } else {
+        None
     }
 }
 
-fn ds_station_actors(env:&Environment,world:u32)->Vec<(&'static str,u32,u32)> {
+fn ds_station_actors(env:&Environment,layout:&crate::ds_station_profile::Layout,world:u32)->Vec<(&'static str,u32,u32)> {
     let _stutter_span=crate::ds_stutter_probe::Span::new(5,0);
     static CACHE:std::sync::Mutex<(u32,Vec<(&'static str,u32,u32)>)>=std::sync::Mutex::new((0,Vec::new()));
     let mut cache=CACHE.lock().unwrap();
@@ -1864,7 +1915,7 @@ fn ds_station_actors(env:&Environment,world:u32)->Vec<(&'static str,u32,u32)> {
                 let Some(bytes)=env.mem.get_bytes_fallible(ConstVoidPtr::from_bits(base+off),count) else {continue;};
                 for (i,word) in bytes.chunks_exact(4).enumerate() {
                     let vt=u32::from_le_bytes(word.try_into().unwrap());
-                    let Some(label)=ds_station_label(vt) else {continue;};
+                    let Some(label)=ds_station_label(layout, vt) else {continue;};
                     let actor=base+off+i as u32*4;
                     if ds_read_aim_word(env,actor+0x10)==Some(world) {actors.push((label,actor,vt));}
                 }
@@ -1881,10 +1932,10 @@ mod station_vptr_tests {
 
     #[test]
     fn station_scan_uses_object_vptrs_instead_of_vtable_starts() {
-        assert_eq!(ds_station_label(0x00a7_b648), Some("store"));
-        assert_eq!(ds_station_label(0x00a7_b828), Some("bench"));
-        assert_eq!(ds_station_label(0x00a7_eab8), Some("control"));
-        assert_eq!(ds_station_label(0x00a7_eab0), None);
+        assert_eq!(ds_station_label(&crate::ds_station_profile::CURRENT, 0x00a7_b648), Some("store"));
+        assert_eq!(ds_station_label(&crate::ds_station_profile::CURRENT, 0x00a7_b828), Some("bench"));
+        assert_eq!(ds_station_label(&crate::ds_station_profile::CURRENT, 0x00a7_eab8), Some("control"));
+        assert_eq!(ds_station_label(&crate::ds_station_profile::CURRENT, 0x00a7_eab0), None);
     }
 }
 
@@ -1895,32 +1946,38 @@ mod station_vptr_tests {
 /// predicates preserve distance, facing, chapter state and active-combat gates.
 fn ds_press_native_station(env:&mut Environment)->Option<(&'static str,u32)> {
     if !cfg!(target_os="windows") {return None;}
+    let layout = crate::ds_station_profile::Layout::identify(env)?;
     let (hud,player)=ds_current_hud_player(env)?;
     if ds_read_aim_word(env,hud+0x234)!=Some(0) {return None;}
     let world=ds_read_aim_word(env,player+0x10)?;
     let mut candidates=Vec::new();
     let player_transform=ds_read_aim_word(env,player+0x4c)?;
-    for (label,actor,vt) in ds_station_actors(env,world) {
+    for (label,actor,vt) in ds_station_actors(env,layout,world) {
         if ds_read_aim_word(env,actor)!=Some(vt) || ds_read_aim_word(env,actor+0x10)!=Some(world)
             || !env.mem.get_bytes_fallible(ConstVoidPtr::from_bits(actor+0x164),1).is_some_and(|v|v[0]!=0) {continue;}
-        let transform=ds_read_aim_word(env,actor+0x4c)?;
+        let Some(transform) = ds_read_aim_word(env, actor + 0x4c) else { continue; };
         if transform<0x1000 || env.mem.get_bytes_fallible(ConstVoidPtr::from_bits(transform),0x50).is_none() {continue;}
         let accepted:u32=if label=="control" {
             GuestFunction::from_addr_and_thumb_flag(0x000d_5920,false)
                 .call_from_host(env,(actor,transform))
         } else {
-            let (predicate,opcode)=if label=="store" {(0x0009_165c,0xe92d_40f0)}else{(0x000b_5b84,0xe92d_4090)};
-            if ds_read_aim_word(env,predicate)!=Some(opcode) {continue;}
+            let profile = if label == "store" { layout.store } else { layout.bench };
+            let (predicate, opcode) = profile.predicate;
+            if ds_read_aim_word(env, predicate) != Some(opcode)
+                || ds_read_aim_word(env, profile.interact) != Some(0xe92d_40f0)
+            {
+                continue;
+            }
             GuestFunction::from_addr_and_thumb_flag(predicate,false).call_from_host(env,(actor,transform))
         };
         if accepted==0 {continue;}
         let distance=(0..3).map(|i| {
             let d=read_guest_f32(env,transform+0x40+i*4)-read_guest_f32(env,player_transform+0x40+i*4);d*d
         }).sum::<f32>();
-        if distance.is_finite() {candidates.push((distance,label,actor,transform));}
+        if distance.is_finite() {candidates.push((distance,label,actor));}
     }
     candidates.sort_by(|a,b|a.0.total_cmp(&b.0));
-    let (_,label,actor,transform)=candidates.first().copied()?;
+    let (_,label,actor)=candidates.first().copied()?;
     // Hand off while the player is still in ordinary gameplay. A modal clears
     // our queued inputs, but does not clear vectors already latched in the
     // original engine. Sending stops after OnInteract would overwrite the
@@ -1937,8 +1994,7 @@ fn ds_press_native_station(env:&mut Environment)->Option<(&'static str,u32)> {
             .call_from_host(env,(actor,));
         return Some((label,actor));
     }
-    let activate: u32 = if label=="store" {0x0009_2f84}else{0x000b_58fc};
-    let _ = transform;
+    let activate = if label == "store" { layout.store.interact } else { layout.bench.interact };
     let accepted:u32=GuestFunction::from_addr_and_thumb_flag(activate,false).call_from_host(env,(actor,));
     (accepted!=0).then_some((label,actor))
 }
@@ -1947,20 +2003,19 @@ fn ds_press_native_station(env:&mut Environment)->Option<(&'static str,u32)> {
 /// ARM body is `ldr r0,[r0,#0x4c]; add r0,r0,#0x40; bx lr`. Never move an
 /// actor or bypass interaction gates here; diagnostics are outside A/B timing.
 fn ds_log_station_positions(env:&mut Environment) {
-    if std::env::var("TOUCHHLE_DS_STATION_TRACE").as_deref()!=Ok("1")
-        || ds_read_aim_word(env,0x0003_a310)!=Some(0xe590_004c)
-        || ds_read_aim_word(env,0x0003_a314)!=Some(0xe280_0040) {return;}
+    if std::env::var("TOUCHHLE_DS_STATION_TRACE").as_deref()!=Ok("1") {return;}
+    let Some(layout) = crate::ds_station_profile::Layout::identify(env) else { return; };
     let Some((_,player))=ds_current_hud_player(env) else {return;};
     let world=ds_read_aim_word(env,player+0x10).unwrap_or(0);
     // The visible station ring alone is not an interaction acceptance test:
     // Store::CanInteract and Bench::CanInteract also reject active combat.
     // Observe their original read-only predicates, never force an OnInteract.
-    if world!=0 && ds_read_aim_word(env,0x0000_dd18)==Some(0xe92d_40f0) {
-        let enemies:u32=GuestFunction::from_addr_and_thumb_flag(0x0000_dd18,false).call_from_host(env,(world,));
+    if world!=0 && ds_read_aim_word(env,layout.enemies_active)==Some(0xe92d_40f0) {
+        let enemies:u32=GuestFunction::from_addr_and_thumb_flag(layout.enemies_active,false).call_from_host(env,(world,));
         echo!("[DSstationProbe] world={:#x} enemies_active={}",world,enemies);
     }
-    let mut actors=ds_station_actors(env,world);
-    actors.insert(0,("player",player,0x00a7_a4f8));
+    let mut actors=ds_station_actors(env,layout,world);
+    actors.insert(0,("player",player,layout.player));
     for (label,actor,vt) in actors {
         if ds_read_aim_word(env,actor)!=Some(vt) {continue;}
         let transform=ds_read_aim_word(env,actor+0x4c).unwrap_or(0);
@@ -1969,8 +2024,12 @@ fn ds_log_station_positions(env:&mut Environment) {
         let right:[f32;3]=std::array::from_fn(|i|f32::from_bits(ds_read_aim_word(env,transform+0x10+i as u32*0x10).unwrap_or(0)));
         let forward:[f32;3]=std::array::from_fn(|i|f32::from_bits(ds_read_aim_word(env,transform+0x18+i as u32*0x10).unwrap_or(0)));
         if pos.iter().all(|v|v.is_finite()) {echo!("[DSstationProbe] {} actor={:#x} world={:#x} pos={:?} right={:?} forward={:?}",label,actor,world,pos,right,forward);}
-        let predicate=match label {"store"=>Some((0x0009_165c,0xe92d_40f0,0x1d0)),"bench"=>Some((0x000b_5b84,0xe92d_4090,0x214)),_=>None};
-        if let Some((address,opcode,state_offset))=predicate {
+        let predicate = match label {
+            "store" => Some((layout.store.predicate, 0x1d0)),
+            "bench" => Some((layout.bench.predicate, 0x214)),
+            _ => None,
+        };
+        if let Some(((address,opcode),state_offset))=predicate {
             if ds_read_aim_word(env,address)==Some(opcode) {
                 let accepted:u32=GuestFunction::from_addr_and_thumb_flag(address,false).call_from_host(env,(actor,transform));
                 echo!("[DSstationProbe] {} actor={:#x} native_can_interact={} state={:?} enabled={:?}",label,actor,accepted,ds_read_aim_word(env,actor+state_offset),env.mem.get_bytes_fallible(ConstVoidPtr::from_bits(actor+0x164),1));
@@ -2038,6 +2097,7 @@ fn ds_apply_pc_inputs(env:&mut Environment) {
     let input={let mut pending=crate::window::DS_PC_INPUT.lock().unwrap();let v=*pending;pending.look_x=0.0;pending.look_y=0.0;v};
     let Some((hud,player))=ds_current_hud_player(env) else {
         crate::window::DS_GAMEPLAY_ACTIVE.store(false,std::sync::atomic::Ordering::Relaxed);
+        crate::window::DS_LEGACY_QTE_ACTIVE.store(false,std::sync::atomic::Ordering::Relaxed);
         env.framework_state.opengles.ds_pc_move_player=0;
         env.framework_state.opengles.ds_pc_look=Default::default();
         return;
@@ -2055,7 +2115,9 @@ fn ds_apply_pc_inputs(env:&mut Environment) {
         }
     }
     let station_owns_input=crate::window::ds_pc_input::station_owns_input(player_state);
-    let guest_owns_gesture = matches!(player_state, 9 | 10) && !crate::ds_frontend_profile::is_current(env);
+    let guest_owns_gesture = hud_state == 0 && matches!(player_state, 9 | 10)
+        && !crate::ds_frontend_profile::is_current(env);
+    crate::window::DS_LEGACY_QTE_ACTIVE.store(guest_owns_gesture,std::sync::atomic::Ordering::Relaxed);
     crate::window::DS_GAMEPLAY_ACTIVE.store(hud_state == 0 && !station_owns_input && !guest_owns_gesture,
         std::sync::atomic::Ordering::Relaxed);
     if station_owns_input {
@@ -6331,15 +6393,18 @@ fn glClear(env: &mut Environment, mask: GLbitfield) {
         // frame keeps interrupting the animation instead of advancing it.
         static LAST_QTE_STAGE: std::sync::atomic::AtomicU64 =
             std::sync::atomic::AtomicU64::new(u64::MAX);
-        if let Some((_hud, player)) = ds_current_hud_player(env) {
+        if let Some((_hud, player)) = ds_current_hud_player(env)
+            .filter(|(hud, _)| ds_read_aim_word(env, *hud + 0x234) == Some(0))
+        {
             let state: u32 = env.mem.read(ConstPtr::from_bits(player + 0x208));
+            let stage_offset = ds_qte_layout(env).unwrap_or(CURRENT_QTE).stage;
             // Diagnostic: force the grapple variant so the tap (5) and the
             // opposite swipe (7) branches can be exercised against a real grab.
             if let Ok(raw) = std::env::var("TOUCHHLE_DS_TEST_QTE_FORCE_TYPE") {
                 if let Ok(forced) = raw.parse::<u32>() {
                     if matches!(state, 9 | 10) {
                         env.mem.write(
-                            crate::mem::MutPtr::<u32>::from_bits(player + 0x37c),
+                            crate::mem::MutPtr::<u32>::from_bits(player + stage_offset),
                             forced,
                         );
                     }
@@ -6347,7 +6412,7 @@ fn glClear(env: &mut Environment, mask: GLbitfield) {
             }
             let stage: u32 = env
                 .mem
-                .read(crate::mem::ConstPtr::<u32>::from_bits(player + 0x37c));
+                .read(crate::mem::ConstPtr::<u32>::from_bits(player + stage_offset));
             let key = if matches!(state, 9 | 10) {
                 ((state as u64) << 32) | stage as u64
             } else {
@@ -6389,7 +6454,8 @@ fn glClear(env: &mut Environment, mask: GLbitfield) {
             if std::env::var("TOUCHHLE_DS_TEST_QTE_INJECT").as_deref() == Ok("1") {
                 if let Some((_hud, p)) = ds_current_hud_player(env) {
                     env.mem.write(crate::mem::MutPtr::<u32>::from_bits(p + 0x208), 9);
-                    env.mem.write(crate::mem::MutPtr::<u32>::from_bits(p + 0x37c), 5);
+                    let stage = ds_qte_layout(env).unwrap_or(CURRENT_QTE).stage;
+                    env.mem.write(crate::mem::MutPtr::<u32>::from_bits(p + stage), 5);
                     echo!("[DStest-qte] forced state 9 before gesture check player={:#x}", p);
                 }
             }

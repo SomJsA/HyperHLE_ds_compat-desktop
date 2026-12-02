@@ -272,6 +272,9 @@ impl Environment {
             && !(launched_bundle_id == "com.ea.deadspace.bv" && bundle.bundle_version() == "1.3.34")
             && !verified_ipad_1311;
         if legacy_deadspace {
+            // Windows verifies supported touch-era menus after loading the ARM
+            // slice. Leave the frontend preference available for that check.
+            #[cfg(not(all(windows, target_arch = "x86_64")))]
             unsafe { std::env::set_var("TOUCHHLE_DS_FRONTEND_NAV", "0"); }
             // The tablet edition declares landscape-right interface content,
             // opposite to the phone edition's device rotation. The PC launcher

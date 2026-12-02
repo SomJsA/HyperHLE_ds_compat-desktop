@@ -58,13 +58,14 @@ namespace DeadSpaceBootstrap
                 || resourceLength != file.Length || resourceWriteTime != file.LastWriteTimeUtc.Ticks;
             if (changed) {
                 resourceProfile = IpaProfiles.Inspect(file.FullName);
+                ResetEditorLocation();
                 loadedResourceIpa = file.FullName; resourceLength = file.Length; resourceWriteTime = file.LastWriteTimeUtc.Ticks;
                 if (hadSelection) launchReviewCompleted = false;
                 unknownCompatibilityReviewPending = resourceProfile.RequiresCompatibilityWarning;
-                // A resource switch starts legacy editions in the automatic
-                // screen-matched mode. The full 8x option remains available
-                // for an explicit manual choice after the review.
-                if (resourceProfile.Id != "current") SetCombo(scaleHack, "屏幕匹配（启动时识别）");
+                // Keep the saved scale when binding an existing resource at startup.
+                // Switching resources still starts legacy editions in screen-matched mode.
+                if ((hadSelection || reset) && resourceProfile.Id != "current")
+                    SetCombo(scaleHack, AutomaticRenderScale);
             }
             if (reset) {
                 advancedLighting.Checked = resourceProfile.Lighting;
@@ -91,9 +92,10 @@ namespace DeadSpaceBootstrap
             PopulateTextLanguages(requestedTextLanguage);
             hdTextures.Enabled = resourceProfile.Textures;
             if (!resourceProfile.Textures) hdTextures.Checked = false;
-            // Legacy language overlays are supported, but save editing and
-            // transfer tools still depend on the verified 1.3.34 schema.
-            if (saveEditorPage != null) saveEditorPage.Enabled = resourceProfile.Id == "current";
+            if (saveEditorPage != null) saveEditorPage.Enabled = resourceProfile.Adapted;
+            unlockChapters.Enabled = resourceProfile.Adapted && resourceProfile.Id != "world-1.0.1";
+            unlockWeapons.Enabled = resourceProfile.Adapted;
+            readPlugins.Enabled = resourceProfile.Id == "current";
             foreach (Control tool in profileStorageTools) tool.Enabled = resourceProfile.Id == "current";
             RefreshStoragePath();
             resourceCompatibilityInfo.Text = resourceProfile.Name + " · " + (DeadSpaceUi.UiLanguage.English ? "Compatibility / supported graphics" : "适配状态 / 支持的画质");

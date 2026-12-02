@@ -63,8 +63,7 @@ namespace DeadSpaceBootstrap
                 if (DeadSpaceUi.UiLanguage.IsApplying) return;
                 try { RefreshStoragePath(); }
                 catch (Exception error) { storagePath.Text = error.Message; }
-                loadedSave = null; writeSave.Enabled = false;
-                InvalidateEditor();
+                ResetEditorLocation();
                 saveStatus.Text = "存档位置已切换，请重新读取插件设置。";
             };
             copy.Click += delegate

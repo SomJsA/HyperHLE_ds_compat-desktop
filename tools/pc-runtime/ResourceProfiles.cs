@@ -45,14 +45,12 @@ namespace DeadSpaceResources
         // both builds; 1.0.3 keeps landscape-right.
         internal string Orientation { get { return Id == "ipad-world-1.3.11" || Id == "ipad-1.0.3-build-1.3.11" ? "landscape-left" : "landscape-right"; } }
         internal bool Experimental { get { return Id == "unknown" && HdText; } }
-        // Every recognized legacy build is identified, but only 1.3.34 has
-        // completed chapter-12 gameplay acceptance. Keep the distinction
-        // visible so the launcher can warn before trying an older binary.
+        // Legacy editions remain in playtesting.
         internal bool RequiresCompatibilityWarning { get { return Id != "current"; } }
         internal string Describe(bool english)
         {
             string support = Id == "current" ? (english ? "Most fully adapted: 1.3.34." : "开发者推荐：1.3.34 的适配最完整。")
-                : Adapted ? (english ? "Recognized legacy edition. The Native PC camera and movement option selects this edition's gameplay layout after the runtime verifies the loaded executable. Menu, HUD, and combat coverage varies by edition. The HD text layer loads its language bank, but its text hooks currently support only 1.3.34; these editions keep the original in-game text. Full gameplay and chapter-by-chapter verification is ongoing." : "已识别的旧版。启用原生视角与移动后，运行时核验已加载的可执行文件，并选择对应版本的输入布局。菜单、HUD 及战斗的适配程度因版本而异。高清文字组件会加载语言库，但文字钩子目前只支持 1.3.34，这些版本仍显示原始游戏文本；完整游戏流程仍在逐版、逐章验收。")
+                : Adapted ? (english ? "Recognized legacy edition. The runtime verifies the executable before selecting its PC controls and HD text hooks. With a supported HD language selected, the component displays mapped tutorials, chapter titles, objectives and dialogue. Unmapped entries use the original display. Full gameplay verification is ongoing." : "已识别的旧版。运行时核验可执行文件，再使用对应的 PC 操作和高清文字入口。选择支持的高清语言后，组件接管已映射的教程、章节名、任务和对白。其余文字仍由游戏原版显示。完整游戏流程仍在逐版验收。")
                 : Experimental ? (english ? "This IPA fingerprint is not recognized. Experimental PC controls and HD text are enabled by default for a trial; turn either off if it does not work." : "未识别此 IPA 指纹；默认试用实验性 PC 操作和高清文字组件，遇到问题可分别关闭。")
                 : (english ? "Not yet adapted or verified. Experimental native resources only; do not assume this package is supported." : "尚未适配或验证；仅尝试原生资源，不代表此构建已兼容。");
             return Name + "\r\n" + support
@@ -61,7 +59,7 @@ namespace DeadSpaceResources
                 + "\r\n" + (english ? "IPA languages: " : "IPA 内置语言：") + (Languages.Count == 0 ? (english ? "not detected." : "未检测到。") : String.Join(", ", Languages.Select(language => language.Display(english)).ToArray()))
                 + "\r\n" + (english ? "Automatic internal resolution follows the detected output height and this IPA's original guest surface. Manual 1x-8x remains available; 8x is not an automatic limit and may need substantial VRAM. Output resolution and MSAA / AF remain host settings." : "自动内部分辨率按检测到的输出高度和此 IPA 的原始客体画面匹配。手动 1×-8× 仍可用；8×不是自动上限，可能需要大量显存。输出分辨率、MSAA / AF 仍是宿主设置。")
                 + "\r\n" + (english ? "HD text is installed with the PC program and does not require a marker. External texture packs remain edition-specific. Developer recommendation: 1.3.34. Other IPA owners are welcome to report issues with version / file fingerprints; arrange sample sharing privately." : "高清文字组件随 PC 程序安装，不依赖 marker。外置高清纹理仍按 IPA 版本分别适配。开发者推荐 1.3.34；也欢迎携带其他 IPA 的版本和文件指纹提 issue，样本另行私下联系。")
-                + (Id == "current" ? "" : "\r\n" + (english ? "Legacy progress is stored separately from 1.3.34 and is never migrated automatically. Save editing and the three-slot backup tools work on these editions; every write creates a full recovery set first. Cross-version transfer is still unsupported." : "旧包进度与 1.3.34 分开保存，不自动跨版迁移；存档编辑与三槽备份/恢复工具可用于这些版本，每次写入前自动生成整组恢复快照；跨版本互导仍不支持。"))
+                + (!Adapted || Id == "current" ? "" : "\r\n" + (english ? "This edition stores progress in its own folder. The save editor backs up the full set before writing and can restore backups for this edition." : "此版本使用独立存档目录。存档编辑器写入前会备份整组，也可恢复本版本的备份。"))
                 + "\r\nhttps://github.com/SomJsA/DeadSpaceMobile-Community/issues";
         }
     }

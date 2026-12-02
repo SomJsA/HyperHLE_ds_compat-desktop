@@ -345,6 +345,21 @@ namespace DeadSpaceBootstrap
         internal static bool IsItemName(string value)
         { return value.StartsWith("AMMO_", StringComparison.Ordinal) || value.StartsWith("HEALTH_", StringComparison.Ordinal) || value.StartsWith("OXYGEN_", StringComparison.Ordinal) || value == "PENG" || value == "STASIS_PACK"; }
 
+        internal Dictionary<string, string> UnlockFields(bool chapters)
+        {
+            var changes = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (SaveValue field in Values.Values)
+            {
+                if (!field.Editable || field.Type != 9 || field.Value == "1") continue;
+                string path = field.Path;
+                bool matches = chapters
+                    ? path == "misc/gameCompleted" || (path.StartsWith("levelCompletes/", StringComparison.Ordinal) && path.EndsWith("/complete", StringComparison.Ordinal))
+                    : path == "player/plasmasaw_available" || path == "player/telekinesis_available" || (path.StartsWith("player/weapons/", StringComparison.Ordinal) && path.EndsWith("/available", StringComparison.Ordinal));
+                if (matches) changes.Add(path, "1");
+            }
+            return changes;
+        }
+
         internal byte[] EditBytes(IDictionary<string, string> changes)
         {
             byte[] edited = (byte[])original.Clone(); var allowed = new HashSet<int>(); var strings = new List<string>(Strings); bool stringsChanged = false;
@@ -413,40 +428,10 @@ namespace DeadSpaceBootstrap
         }
         internal string WritePrepared(byte[] edited, string description)
         {
-            SaveStorage.RequireStopped();
-            SaveStorage.RequireNoLinks(FilePath);
-            Require(Digest(File.ReadAllBytes(FilePath)) == Sha256, "源存档已变化，请重新读取");
-            Require(Digest(edited) != Sha256, "没有实际修改");
-            string directory = Path.GetDirectoryName(FilePath), token = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N");
-            string backup = Path.Combine(directory, ".save-editor-backups", token);
-            SaveStorage.RequireNoLinks(backup);
-            // Preserve all three slots and shared settings as one recovery set.
-            Directory.CreateDirectory(backup);
-            var manifests = new List<string> { "# SBIN editor backup; original files before write" };
-            foreach (string sibling in Directory.GetFiles(directory))
-            {
-                string name = Path.GetFileName(sibling);
-                if (!name.EndsWith(".sb", StringComparison.OrdinalIgnoreCase) && name != "last_version.txt") continue;
-                SaveStorage.RequireNoLinks(sibling);
-                byte[] bytes = File.ReadAllBytes(sibling); string copy = Path.Combine(backup, name);
-                File.WriteAllBytes(copy, bytes); Require(Digest(File.ReadAllBytes(copy)) == Digest(bytes), "备份校验失败");
-                manifests.Add(Digest(bytes) + "  " + name);
-            }
-            File.WriteAllLines(Path.Combine(backup, "original.sha256"), manifests.ToArray(), new UTF8Encoding(false));
-            File.WriteAllText(Path.Combine(backup, "changes.txt"), description, new UTF8Encoding(false));
-            string temporary = FilePath + "." + token + ".tmp";
-            try
-            {
-                File.WriteAllBytes(temporary, edited); new SaveDocument(temporary);
-                SaveStorage.RequireStopped();
-                SaveStorage.RequireNoLinks(FilePath);
-                Require(Digest(File.ReadAllBytes(FilePath)) == Sha256, "备份期间源文件变化，已取消写入");
-                File.Replace(temporary, FilePath, null);
-                Require(Digest(File.ReadAllBytes(FilePath)) == Digest(edited), "写后文件校验失败，备份保留于 " + backup);
-                File.WriteAllText(Path.Combine(backup, "result.sha256"), Digest(edited) + "  " + Path.GetFileName(FilePath), new UTF8Encoding(false));
-                return backup;
-            }
-            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+            string name = Path.GetFileName(FilePath);
+            return SaveBackup.WriteEdits(Path.GetDirectoryName(FilePath),
+                new Dictionary<string, byte[]> { { name, edited } },
+                new Dictionary<string, string> { { name, Sha256 } }, null, description);
         }
 
         private static string Digest(byte[] bytes) { using (var hash = SHA256.Create()) return BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-", ""); }

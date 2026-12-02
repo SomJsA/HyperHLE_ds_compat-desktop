@@ -1,8 +1,8 @@
 //! Objective Popup display takeover. Original initializer/update/navigation run.
 #[path = "ds_objective_policy.rs"]
 mod policy;
-use crate::abi::{CallFromHost, GuestFunction};
 use crate::ds_chapter_overlay::{patch, wide, word};
+use crate::ds_overlay_profile::{Profile, Site, BREAKPOINT};
 use crate::Environment;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 static READY: AtomicBool = AtomicBool::new(false);
@@ -13,7 +13,7 @@ static FORCE_TARGET_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
 #[derive(Default)]
 pub(crate) struct State {
     checked: bool,
-    armed: bool,
+    profile: Option<&'static Profile>,
     suppressed: bool,
     owner: (u32, u32),
     index: Option<u32>,
@@ -23,13 +23,13 @@ pub(crate) struct State {
     last: u64,
 }
 
-fn suppress(env: &mut Environment, desired: bool) -> bool {
+fn suppress(env: &mut Environment, draw: Site, desired: bool) -> bool {
     let current = env.framework_state.opengles.ds_objective.suppressed;
     if current == desired { return true; }
-    if word(env, policy::DRAW_SITE) != Some(if current { policy::NOP } else { policy::DRAW_ORIGINAL }) {
+    if !draw.matches(env, current) {
         echo!("[DSobjective-native] instruction mismatch; custom display withheld"); return false;
     }
-    patch(env, policy::DRAW_SITE, if desired { policy::NOP } else { policy::DRAW_ORIGINAL });
+    patch(env, draw.address, draw.instruction(desired));
     env.framework_state.opengles.ds_objective.suppressed = desired;
     echo!("[DSobjective-native] {}", if desired { "hidden" } else { "restored" });
     true
@@ -40,16 +40,15 @@ pub(crate) fn observe(env: &mut Environment) {
     if !env.framework_state.opengles.ds_objective.checked {
         if !env.bundle.bundle_identifier().to_ascii_lowercase().contains("deadspace") { return; }
         env.framework_state.opengles.ds_objective.checked = true;
-        if word(env, policy::CALL_SITE) != Some(policy::CALL_ORIGINAL)
-            || word(env, policy::DRAW_SITE) != Some(policy::DRAW_ORIGINAL) {
+        let Some(profile) = Profile::identify(env).filter(|profile| profile.objective.verified(env)) else {
             echo!("[DSobjective-hook] unsupported binary; retaining native display"); return;
-        }
-        patch(env, policy::CALL_SITE, policy::BREAKPOINT);
-        env.framework_state.opengles.ds_objective.armed = true;
-        echo!("[DSobjective-hook] ready; original initializer and update retained");
+        };
+        patch(env, profile.objective.call, BREAKPOINT);
+        env.framework_state.opengles.ds_objective.profile = Some(profile);
+        echo!("[DSobjective-hook] ready; original initializer and update retained profile={}", profile.name);
     }
-    if !env.framework_state.opengles.ds_objective.armed { return; }
-    let hud: u32 = GuestFunction::from_addr_and_thumb_flag(0x0003_0474, false).call_from_host(env, ());
+    let Some(profile) = env.framework_state.opengles.ds_objective.profile else { return; };
+    let hud = profile.hud(env);
     let world = if hud >= 0x1000 { word(env, hud + 4).unwrap_or(0) } else { 0 };
     let owner = if hud >= 0x1000 && world >= 0x1000 { (hud, world) } else { (0,0) };
     let phase = word(env, hud.saturating_add(0xf8c)).unwrap_or(0);
@@ -88,7 +87,7 @@ pub(crate) fn observe(env: &mut Environment) {
         FORCE_TARGET_FRAME.store(u64::MAX, Ordering::Release);
     }
     if force_replay && owner != (0, 0) && index.is_some() && READY.load(Ordering::Acquire) {
-        let patched = suppress(env, true);
+        let patched = suppress(env, profile.objective.draw, true);
         let forced_phase = phase.max(1);
         let value = if patched {
             (u64::from(env.framework_state.opengles.ds_objective.serial) << 32)
@@ -102,7 +101,7 @@ pub(crate) fn observe(env: &mut Environment) {
         FORCE_TARGET_REPLAY.store(false, Ordering::Release);
         FORCE_TARGET_FRAME.store(u64::MAX, Ordering::Release);
     }
-    let patched = suppress(env,show);
+    let patched = suppress(env, profile.objective.draw, show);
     let value = if show && patched {
         (u64::from(env.framework_state.opengles.ds_objective.serial)<<32) | (u64::from(phase)<<16) | u64::from(index.unwrap())
     } else { 0 };
@@ -115,14 +114,14 @@ pub(crate) fn observe(env: &mut Environment) {
 }
 
 pub(crate) fn handle_breakpoint(env: &mut Environment) -> bool {
-    if !env.framework_state.opengles.ds_objective.armed || env.cpu.regs()[crate::cpu::Cpu::PC] != policy::CALL_SITE { return false; }
+    let Some(profile) = env.framework_state.opengles.ds_objective.profile else { return false; };
+    if env.cpu.regs()[crate::cpu::Cpu::PC] != profile.objective.call { return false; }
     let id = wide(env,env.cpu.regs()[1]);
     let index = id.as_deref().and_then(crate::ds_subtitle_overlay::text_entry);
     let state=&mut env.framework_state.opengles.ds_objective;
     state.index=index; state.pending=true; state.played=false; state.serial=state.serial.wrapping_add(1);
     echo!("[DSobjective-event] serial={} id={:?} mapped={}",state.serial,id,index.is_some());
-    env.cpu.regs_mut()[crate::cpu::Cpu::LR]=policy::CALL_SITE+4;
-    env.cpu.regs_mut()[crate::cpu::Cpu::PC]=0x002f_80d0;
+    profile.objective.replay(env);
     true
 }
 

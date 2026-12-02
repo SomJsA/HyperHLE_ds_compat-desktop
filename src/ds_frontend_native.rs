@@ -10,6 +10,8 @@ use crate::{
 use std::sync::Mutex;
 #[path = "ds_frontend_modal.rs"]
 mod modal;
+#[path = "ds_frontend_legacy.rs"]
+pub(super) mod legacy;
 
 pub(super) fn modal_active()->bool {modal::active()}
 pub(super) fn is_pause()->bool {modal::is_pause()}
@@ -82,11 +84,12 @@ fn ipad1311_rect(page: u32, difficulty: bool, id: &str) -> Option<[f32; 4]> {
             "BTN_OK" => [391., 271., 60., 49.],
             _ => return None,
         },
-        12 => {
+        10..=12 => {
             if let Some(index) = id.strip_prefix("CARD_").and_then(|v| v.parse::<usize>().ok()) {
                 if index % 2 == 0 { [90., 58., 155., 170.] } else { [270., 58., 155., 170.] }
             } else {
                 match id {
+                    "BTN_ARROW_LEFT" => [17., 122., 45., 75.],
                     "BTN_ARROW_RIGHT" => [418., 122., 45., 75.],
                     "BTN_BACK" => [30., 271., 60., 49.],
                     "BTN_HOME" => [210., 271., 60., 49.],
@@ -714,7 +717,9 @@ pub(super) fn observe(env: &Environment, owner: u32, page: u32, difficulty: bool
             usize::MAX
         } else {
             selected_id
-                .and_then(|id| live.buttons.iter().position(|button| button.id == id))
+                .and_then(|id| live.buttons.iter().position(|button| {
+                    button.id == id && (page != 9 || mode_value(&button.id).is_some())
+                }))
                 .or_else(|| (matches!(page,6|9)).then(||live.buttons.iter().position(|button| {
                     selector_value(page,&button.id).is_some_and(|(offset,mode,sub)|word(env,owner+offset)==Some(mode)
                         && sub.is_none_or(|value|word(env,owner+0x354)==Some(value)))
@@ -727,7 +732,8 @@ pub(super) fn observe(env: &Environment, owner: u32, page: u32, difficulty: bool
                         )
                     })
                 })
-                .unwrap_or(0)
+                .or_else(|| live.buttons.iter().position(|button| page != 9 || mode_value(&button.id).is_some()))
+                .unwrap_or(usize::MAX)
         };
     }
 
@@ -773,16 +779,23 @@ pub(super) fn hover(point: Point) {
     if modal::active(){modal::hover(point);return;}
     let mut live = LIVE.lock().unwrap();
     live.cursor = false;
-    live.focus = live
+    let hovered = live
         .buttons
         .iter()
         .position(|button| {
-            point.x >= button.rect[0]
+            (live.page != 9 || mode_value(&button.id).is_some())
+                && point.x >= button.rect[0]
                 && point.x <= button.rect[0] + button.rect[2]
                 && point.y >= button.rect[1]
                 && point.y <= button.rect[1] + button.rect[3]
-        })
-        .unwrap_or(usize::MAX);
+        });
+    // Both footer buttons remain clickable, but a mouse pass across them
+    // must not replace the selected mode used by E/Enter/A.
+    if let Some(index) = hovered {
+        live.focus = index;
+    } else if live.page != 9 {
+        live.focus = usize::MAX;
+    }
 }
 
 pub(super) fn cursor() -> Option<Point> {

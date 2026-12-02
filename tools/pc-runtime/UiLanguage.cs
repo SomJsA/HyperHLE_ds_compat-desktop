@@ -167,6 +167,12 @@ namespace DeadSpaceUi
             ,{"已应用全部存档修改并重读。自动备份：", "All save changes were applied and reloaded. Automatic backups:"}
             ,{"从备份创建副本", "Create Copy from Backup"}
             ,{"自由字段修改（下）", "Field Editor (Bottom)"}
+            ,{"先选槽位，再按字段编辑或批量解锁。点击底部「应用」前可预览，写入时会备份整组。", "Choose a slot to edit fields or unlock content. Preview changes before Apply. The editor backs up all saves before writing."}
+            ,{"解锁所选槽位全部章节", "Unlock All Chapters for Slot"}
+            ,{"解锁所选槽位全部武器", "Unlock All Weapons for Slot"}
+            ,{"所选槽位没有可解锁的字段。", "No locked fields were found for this slot."}
+            ,{"解锁已排队。可预览后点击「应用」。", "Unlock changes are staged. Preview them and then select Apply."}
+            ,{"没有待应用的字段修改。", "There are no pending field changes."}
             ,{"读取后按分组编辑全部可编辑字段；金钱 / 信用点、能量节点和大脉冲可在资源与武器分组中修改。修改前请先导出 ZIP。", "Read a save, then edit fields by category. Credits, Power Nodes and Heavy Pulse are in Resources and Weapons. Export a ZIP before editing."}
             ,{"检查点存档", "Checkpoint Save"}
             ,{"检查点", "Checkpoint"}

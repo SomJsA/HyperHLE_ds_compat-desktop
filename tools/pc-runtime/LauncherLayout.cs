@@ -41,7 +41,7 @@ namespace DeadSpaceBootstrap
         private void UndoSaveChanges()
         {
             bool hadEditor = editorDocument != null, hadPlugins = loadedSave != null;
-            saveGrid.CancelEdit(); pendingSaveChanges.Clear();
+            saveGrid.CancelEdit(); pendingSaveChanges.Clear(); pendingUnlocks.Clear();
             if (hadEditor) ReadEditorSave();
             if (hadPlugins) ReadCurrentSave();
             status.Text = DeadSpaceUi.UiLanguage.English ? "Unapplied save edits discarded; nothing was written." : "已撤销未应用的存档修改，未写入文件。";

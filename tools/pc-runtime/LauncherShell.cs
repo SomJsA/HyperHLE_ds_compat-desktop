@@ -321,11 +321,14 @@ namespace DeadSpaceBootstrap
             return null;
         }
 
+        private readonly Button readPlugins = new Button();
         private void ReadCurrentSave()
         {
             try
             {
-                string file = Path.Combine(SaveStorage.ProfilePath(SelectedDataRoot()), "Documents", "var", "settings.sb");
+                if (resourceProfile == null || resourceProfile.Id != "current") throw new InvalidDataException("旧版设置可在下方编辑现有字段。");
+                string file = Path.Combine(EditorDirectory(), "settings.sb");
+                SaveStorage.RequireNoLinks(file);
                 loadedSave = new SaveSettings(file);
                 bool complete = loadedSave.Available("attack") && loadedSave.Available("defense") && loadedSave.Available("loot");
                 attackPlugin.Enabled = defensePlugin.Enabled = lootPlugin.Enabled = true;
@@ -357,9 +360,9 @@ namespace DeadSpaceBootstrap
             AddCheck(page, attackPlugin, 246, "攻击增强（attack）", false); attackPlugin.SetBounds(30, 246, 210, 32);
             AddCheck(page, defensePlugin, 246, "防御增强（defense）", false); defensePlugin.SetBounds(250, 246, 210, 32);
             AddCheck(page, lootPlugin, 246, "资源增强（loot）", false); lootPlugin.SetBounds(470, 246, 210, 32);
-            var readSave = new Button { Text = "读取共享 settings.sb", Location = new Point(30, 292), Size = new Size(210, 38) };
-            readSave.Click += delegate { ReadCurrentSave(); };
-            page.Controls.Add(readSave);
+            readPlugins.Text = "读取共享 settings.sb"; readPlugins.SetBounds(30, 292, 210, 38);
+            readPlugins.Click += delegate { ReadCurrentSave(); };
+            page.Controls.Add(readPlugins);
             writeSave.Text = "应用全部存档修改"; writeSave.Location = new Point(256, 292); writeSave.Size = new Size(210, 38); writeSave.Enabled = false; writeSave.Visible = false;
             writeSave.Click += delegate { ApplyAllSaveChanges(); };
             page.Controls.Add(writeSave);

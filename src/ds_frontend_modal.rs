@@ -5,6 +5,7 @@ use super::super::{Action, Point};
 use super::{byte, named_widgets, nearest, word, Button, GET_ACTIVE_RECT};
 use crate::{
     abi::{CallFromHost, GuestFunction},
+    ds_station_profile::{Layout, RowSelection},
     Environment,
 };
 use std::sync::{
@@ -12,14 +13,6 @@ use std::sync::{
     Mutex,
 };
 
-const POPUP_VT: u32 = 0x00a8_9128;
-const STORE_VT: u32 = 0x00a7_b648;
-const BENCH_VT: u32 = 0x00a7_b828;
-const STORE_WINDOW_VT: u32 = 0x00a8_8468;
-const STORE_PANEL_VT: u32 = 0x00a8_8588;
-const BENCH_GRID_VT: u32 = 0x00a8_8678;
-const BENCH_NODE_VT: u32 = 0x00a8_86b8;
-const BENCH_WINDOW_VT: u32 = 0x00a6_5908;
 const SLIDER_VT:u32=0x00a8_39c8;
 const SLIDE_FILL_VT:u32=0x00a8_3a08;
 const SLIDER_BUTTON_VT:u32=0x00a8_40a8;
@@ -157,7 +150,9 @@ pub(super) fn observe_handler(env: &Environment, handler: u32) {
         return;
     }
     let now = frame();
-    if word(env, handler) == Some(POPUP_VT) {
+    if word(env, handler).is_some_and(|vptr| {
+        matches!(vptr, 0x00a8_9128 | 0x0076_6c98 | 0x0077_edb8 | 0x007b_43a8 | 0x006f_02e4)
+    }) {
         POPUP.store(handler, Ordering::Relaxed);
         POPUP_FRAME.store(now, Ordering::Relaxed);
     }
@@ -169,20 +164,24 @@ pub(super) fn observe_handler(env: &Environment, handler: u32) {
     }
 }
 
-fn detect(env: &mut Environment) -> Option<Context> {
-    if !cfg!(target_os = "windows") {
+fn detect(env: &mut Environment, layout: &Layout) -> Option<Context> {
+    let hud = crate::ds_overlay_profile::Profile::identify(env)?.hud(env);
+    let world = word(env, hud.checked_add(4)?).unwrap_or(0);
+    let player = word(env, world + 0xe0).filter(|&p| p >= 0x1000 && word(env, p) == Some(layout.player));
+    let phase = player.and_then(|p| word(env, p + 0x208)).unwrap_or(u32::MAX);
+    let in_station = (19..=21).contains(&phase);
+    // Legacy frontends and pause screens are already supplied by their own
+    // verified WidgetHandler path. Share only station and station popup logic.
+    if layout.legacy() && !in_station {
         return None;
     }
-    let hud: u32 =
-        GuestFunction::from_addr_and_thumb_flag(0x0003_0474, false).call_from_host(env, ());
-    let world = word(env, hud.checked_add(4)?).unwrap_or(0);
     let popup = POPUP.load(Ordering::Relaxed);
     if popup >= 0x1000
         && recent(POPUP_FRAME.load(Ordering::Relaxed))
-        && word(env, popup) == Some(POPUP_VT)
+        && word(env, popup) == Some(layout.popup)
     {
         let mode = word(env, popup + 0x84).unwrap_or(0);
-        let animating: bool = GuestFunction::from_addr_and_thumb_flag(0x002b_eb8c, false)
+        let animating: bool = GuestFunction::from_addr_and_thumb_flag(layout.popup_animating, false)
             .call_from_host(env, (popup,));
         return Some(Context {
             kind: Kind::Popup,
@@ -199,7 +198,7 @@ fn detect(env: &mut Environment) -> Option<Context> {
     }
     // In-game help/options are Hud::SetLayout, not LayerMainMenu. Their
     // current layout is drawn by +24c, with its own animator at +1340.
-    if matches!(word(env,hud+0x234),Some(4|5)) {
+    if !layout.legacy() && matches!(word(env,hud+0x234),Some(4|5)) {
         let handler=hud+0x24c;
         if ROOT_A.swap(handler,Ordering::Relaxed)!=handler {ROOT_A_FRAME.store(u64::MAX,Ordering::Relaxed);}
         ROOT_B.store(0,Ordering::Relaxed);
@@ -213,7 +212,7 @@ fn detect(env: &mut Environment) -> Option<Context> {
     // Both 2 and 3 are pause variants; native OnUpdate does not promote 2
     // to 3 when the entry animation ends. Readiness comes from the animator
     // and the actual pause handler draw, not an assumed numeric transition.
-    if matches!(word(env,hud+0x234),Some(2|3)) {
+    if !layout.legacy() && matches!(word(env,hud+0x234),Some(2|3)) {
         let handler=hud+0x1294;
         if ROOT_A.swap(handler,Ordering::Relaxed)!=handler {ROOT_A_FRAME.store(u64::MAX,Ordering::Relaxed);}
         ROOT_B.store(0,Ordering::Relaxed);
@@ -224,30 +223,20 @@ fn detect(env: &mut Environment) -> Option<Context> {
             // controller on the synthetic resume-button fallback.
             ready:pause_ready(word(env,hud+0x234).unwrap_or(0),recent(ROOT_A_FRAME.load(Ordering::Relaxed)))});
     }
-    let player = word(env, world + 0xe0).filter(|p| *p >= 0x1000)?;
-    if word(env, player) != Some(0x00a7_a4f8) {
-        return None;
-    }
-    let phase = word(env, player + 0x208)?;
-    if !(19..=21).contains(&phase) {
-        return None;
-    }
-    let store = word(env, player + 0x528).unwrap_or(0);
-    let bench = word(env, player + 0x524).unwrap_or(0);
-    if store >= 0x1000 && word(env, store) == Some(STORE_VT) {
+    let player = player.filter(|_| in_station)?;
+    let store = word(env, player + layout.store_slot).unwrap_or(0);
+    let bench = word(env, player + layout.store_slot - 4).unwrap_or(0);
+    if store >= 0x1000 && word(env, store) == Some(layout.store.vptr) {
         let handler = store + 0x1e0;
         if ROOT_A.swap(handler, Ordering::Relaxed) != handler {
             ROOT_A_FRAME.store(u64::MAX, Ordering::Relaxed);
         }
         ROOT_B.store(0, Ordering::Relaxed);
         let animator = word(env, store + 0x314).unwrap_or(0);
-        let animating = if animator >= 0x1000 {
-            let value: bool = GuestFunction::from_addr_and_thumb_flag(0x002f_196c, false)
-                .call_from_host(env, (animator,));
-            value
-        } else {
-            false
-        };
+        // The legacy Store event handlers accept input at state 4. World
+        // 1.0.1 can retain the animator flag after reaching that state.
+        let entry_animating = !layout.legacy()
+            && animator >= 0x1000 && byte(env, animator + 0x18) != Some(0);
         return Some(Context {
             kind: Kind::Store,
             object: store,
@@ -265,10 +254,10 @@ fn detect(env: &mut Environment) -> Option<Context> {
             ready: phase == 20
                 && word(env, store + 0x1d0) == Some(4)
                 && recent(ROOT_A_FRAME.load(Ordering::Relaxed))
-                && !animating,
+                && !entry_animating,
         });
     }
-    if bench >= 0x1000 && word(env, bench) == Some(BENCH_VT) {
+    if bench >= 0x1000 && word(env, bench) == Some(layout.bench.vptr) {
         let a = bench + 0x2dc;
         let b = bench + 0x360;
         if ROOT_A.swap(a, Ordering::Relaxed) != a {
@@ -323,7 +312,7 @@ fn native_rect(env: &mut Environment, method: u32, widget: u32) -> Option<[f32; 
     rect.iter().all(|v| v.is_finite()).then_some(rect)
 }
 
-fn rows(env: &mut Environment, panel: u32, vector: u32, bench: bool, window: u32) -> Vec<Control> {
+fn rows(env: &mut Environment, layout: &Layout, panel: u32, vector: u32, bench: bool, window: u32) -> Vec<Control> {
     let Some((begin, end)) = word(env, panel + vector).zip(word(env, panel + vector + 4)) else {
         return Vec::new();
     };
@@ -333,7 +322,7 @@ fn rows(env: &mut Environment, panel: u32, vector: u32, bench: bool, window: u32
     else {
         return Vec::new();
     };
-    let Some(clip) = native_rect(env, 0x001d_f74c, window).filter(|r| r[2] > 0. && r[3] > 0.)
+    let Some(clip) = native_rect(env, layout.window_rect, window).filter(|r| r[2] > 0. && r[3] > 0.)
     else {
         return Vec::new();
     };
@@ -344,11 +333,11 @@ fn rows(env: &mut Environment, panel: u32, vector: u32, bench: bool, window: u32
     for index in 0..bytes / 8 {
         let widget = word(env, begin + index * 8).unwrap_or(0);
         let vtable = word(env, widget).unwrap_or(0);
-        if vtable != if bench { 0x00a8_8628 } else { 0x00a8_8538 }
+        if vtable != if bench { layout.bench_row } else { layout.store_row }
             || byte(env,widget+0x24)!=Some(1) {
             continue;
         }
-        let Some(mut rect) = native_rect(env, GET_ACTIVE_RECT, widget) else {
+        let Some(mut rect) = native_rect(env, layout.active_rect, widget) else {
             continue;
         };
         // The native scrolling panel forwards pointer coordinates into its
@@ -358,7 +347,7 @@ fn rows(env: &mut Environment, panel: u32, vector: u32, bench: bool, window: u32
         rect[0] += clip[0] + scroll_x + if bench { offset } else { 0. };
         rect[1] += clip[1] + scroll_y + if bench { 0. } else { offset };
         let pitch = if bench {
-            let size: i32 = GuestFunction::from_addr_and_thumb_flag(0x002a_5394, false)
+            let size: i32 = GuestFunction::from_addr_and_thumb_flag(layout.bench_row_width, false)
                 .call_from_host(env, (widget,));
             size.max(1) as f32
         } else {
@@ -384,7 +373,7 @@ fn rows(env: &mut Environment, panel: u32, vector: u32, bench: bool, window: u32
     out
 }
 
-fn collect(env: &mut Environment, context: Context) -> Vec<Control> {
+fn collect(env: &mut Environment, layout: &Layout, context: Context) -> Vec<Control> {
     if context.handler == 0 || (context.kind==Kind::HudMenu && !context.ready) {
         return Vec::new();
     }
@@ -400,7 +389,7 @@ fn collect(env: &mut Environment, context: Context) -> Vec<Control> {
                 && ((context.kind==Kind::Pause && pause_widget(&w.id))
                     || (context.kind==Kind::Popup && matches!(w.id.as_str(), "BTN_RESTART_CHECKPOINT" | "BTN_RESTART_LEVEL" | "BTN_RESTART"))
                     || (context.kind==Kind::HudMenu && hud_slider_type(w.vtable))
-                    || (w.id.starts_with("BTN_") && word(env,w.vtable+0x2c)
+                    || (w.id.starts_with("BTN_") && word(env,w.vtable+layout.action_slot)
                         .is_some_and(|f|(0x1000..0x8c0000).contains(&(f&!1)))))
         })
         .map(|w| Control {
@@ -416,59 +405,59 @@ fn collect(env: &mut Environment, context: Context) -> Vec<Control> {
         })
         .collect();
     if context.kind == Kind::Store {
-        let window = if word(env, context.window) == Some(STORE_WINDOW_VT) {
+        let window = if word(env, context.window) == Some(layout.store_window) {
             context.window
         } else {
             named
                 .iter()
-                .find(|w| w.vtable == STORE_WINDOW_VT)
+                .find(|w| w.vtable == layout.store_window)
                 .map(|w| w.widget)
                 .unwrap_or(0)
         };
         let panel = word(env, window + 0x70)
-            .filter(|p| word(env, *p) == Some(STORE_PANEL_VT))
-            .or_else(|| word(env, window + 0xa0).filter(|p| word(env, *p) == Some(STORE_PANEL_VT)))
+            .filter(|p| word(env, *p) == Some(layout.store_panel))
+            .or_else(|| word(env, window + 0xa0).filter(|p| word(env, *p) == Some(layout.store_panel)))
             .unwrap_or(0);
         // StoreTabs owns three LayoutButtons outside the root handler's name
         // map. Enumerate its real shared_ptr members, not fabricated buttons or
         // direct tab-state writes, so native delegates retain list/popup policy.
-        if let Some(tabs)=word(env,window+0xa4).filter(|p|*p>=0x1000) {
+        if let Some(tabs)=word(env,window+0xa4).filter(|p| word(env, *p)==Some(layout.store_tabs)) {
             // Apple's legacy DLC service is unavailable. Native SetEnabled
             // blocks pointer hit-testing too, before any network request starts.
             let dlc=word(env,tabs+0x68).unwrap_or(0);
-            if word(env,dlc).is_some_and(|vt|word(env,vt+0x2c)==Some(0x001d_0b80)) && byte(env,dlc+0x24)==Some(1) {
-                let _:()=GuestFunction::from_addr_and_thumb_flag(0x001c_d994,false).call_from_host(env,(dlc,false));
+            if word(env,dlc).is_some_and(|vt|word(env,vt+layout.action_slot)==Some(layout.button_action)) && byte(env,dlc+0x24)==Some(1) {
+                let _:()=GuestFunction::from_addr_and_thumb_flag(layout.set_enabled,false).call_from_host(env,(dlc,false));
                 echo!("[DSnativeUI] disabled offline DLC tab through native SetEnabled");
             }
             if word(env,tabs+0x70)==Some(2) {
                 let shop=word(env,tabs+0x58).unwrap_or(0);
-                if byte(env,shop+0x24)==Some(1){let _:()=GuestFunction::from_addr_and_thumb_flag(0x001d_0b80,false).call_from_host(env,(shop,));}
+                if byte(env,shop+0x24)==Some(1){let _:()=GuestFunction::from_addr_and_thumb_flag(layout.button_action,false).call_from_host(env,(shop,));}
             }
             for (offset,id) in [(0x58,"BTN_SHOP"),(0x60,"BTN_INVENTORY")] {
                 let widget=word(env,tabs+offset).unwrap_or(0);
                 let vtable=word(env,widget).unwrap_or(0);
-                if byte(env,widget+0x24)==Some(1) && word(env,vtable+0x2c)==Some(0x001d_0b80) {
-                    if let Some(rect)=native_rect(env,GET_ACTIVE_RECT,widget) {
+                if byte(env,widget+0x24)==Some(1) && word(env,vtable+layout.action_slot)==Some(layout.button_action) {
+                    if let Some(rect)=native_rect(env,layout.active_rect,widget) {
                         controls.push(Control{button:Button{id:id.into(),widget,vtable,rect},kind:ControlKind::Button,window:0,clip:None});
                     }
                 }
             }
         }
         if panel != 0 {
-            controls.extend(rows(env, panel, 0x68, false, window));
+            controls.extend(rows(env, layout, panel, 0x68, false, window));
         }
     }
     if context.kind == Kind::Bench {
         // The main BenchWindow exposes its native BenchPanel row vector.
-        if let Some(window) = named.iter().find(|w| w.vtable == BENCH_WINDOW_VT) {
+        if let Some(window) = named.iter().find(|w| w.vtable == layout.bench_window) {
             let panel = word(env, window.widget + 0x70)
-                .filter(|p| word(env, *p) == Some(0x00a8_85d8))
+                .filter(|p| word(env, *p) == Some(layout.bench_panel))
                 .or_else(|| {
-                    word(env, window.widget + 0xa0).filter(|p| word(env, *p) == Some(0x00a8_85d8))
+                    word(env, window.widget + 0xa0).filter(|p| word(env, *p) == Some(layout.bench_panel))
                 })
                 .unwrap_or(0);
-            if panel >= 0x1000 && word(env, panel) == Some(0x00a8_85d8) {
-                controls.extend(rows(env, panel, 0x60, true, window.widget));
+            if panel >= 0x1000 && word(env, panel) == Some(layout.bench_panel) {
+                controls.extend(rows(env, layout, panel, 0x60, true, window.widget));
             }
         }
         // Grid nodes use an independent native string->widget hash map.
@@ -476,7 +465,7 @@ fn collect(env: &mut Environment, context: Context) -> Vec<Control> {
         // buttons can stay enabled while the parent grid is hidden: collecting
         // them all overlapped 86 nodes and could select another weapon's node.
         for grid in named.iter().filter(|w| {
-            w.vtable == BENCH_GRID_VT && w.active
+            w.vtable == layout.bench_grid && w.active
                 && word(env,w.widget+0x58)==Some(context.object)
                 && word(env,w.widget+0x5c)==word(env,context.object+0x1d0)
                 // BenchGrid::OnEvent's first gate is Entity::visible (+0x54),
@@ -484,7 +473,7 @@ fn collect(env: &mut Environment, context: Context) -> Vec<Control> {
                 && word(env,w.widget+0x3c).and_then(|entity|byte(env,entity+0x54)).is_some_and(|v|v!=0)
         }) {
             for node in super::named_widgets_map(env, grid.widget + 0x78, 0) {
-                if node.vtable == BENCH_NODE_VT && node.active
+                if node.vtable == layout.bench_node && node.active
                     && word(env,node.widget+0x3c).and_then(|entity|byte(env,entity+0x54)).is_some_and(|v|v!=0) {
                     controls.push(Control {
                         button: Button {
@@ -511,7 +500,7 @@ fn collect(env: &mut Environment, context: Context) -> Vec<Control> {
         if control.window != 0 || word(env, control.button.widget) != Some(control.button.vtable) {
             continue;
         }
-        let _: () = GuestFunction::from_addr_and_thumb_flag(GET_ACTIVE_RECT, false)
+        let _: () = GuestFunction::from_addr_and_thumb_flag(layout.active_rect, false)
             .call_from_host(env, (buffer.to_bits(), control.button.widget));
         for i in 0..4 {
             control.button.rect[i] =
@@ -519,6 +508,15 @@ fn collect(env: &mut Environment, context: Context) -> Vec<Control> {
         }
     }
     env.mem.free(buffer);
+    if layout.extent != [480., 320.] {
+        for control in &mut controls {
+            for rect in std::iter::once(&mut control.button.rect).chain(control.clip.iter_mut()) {
+                for (index, value) in rect.iter_mut().enumerate() {
+                    *value *= [480., 320.][index % 2] / layout.extent[index % 2];
+                }
+            }
+        }
+    }
     controls.retain(|c| {
         c.button.rect.iter().all(|n| n.is_finite())
             && c.button.rect[2] > 0.
@@ -760,13 +758,45 @@ pub(super) fn action_rects() -> Vec<([f32; 4], bool)> {
     out
 }
 
-fn select_native(env: &mut Environment, control: &Control)->bool {
+fn select_native(env: &mut Environment, layout: &Layout, control: &Control) -> bool {
     match control.kind {
-        ControlKind::StoreRow(panel, index) => {
-            let _: () = GuestFunction::from_addr_and_thumb_flag(0x0029_88ec, false)
-                .call_from_host(env, (panel, index));
-        }
+        ControlKind::StoreRow(panel, index) => match layout.row_selection {
+            RowSelection::Panels { store, .. } => {
+                let _: () = GuestFunction::from_addr_and_thumb_flag(store, false)
+                    .call_from_host(env, (panel, index));
+            }
+            RowSelection::Legacy { store_item, .. } => {
+                let widget = control.button.widget;
+                if word(env, widget) == Some(layout.store_row) && word(env, widget + 0xb8) == Some(panel)
+                    && word(env, layout.store_row + layout.action_slot) == Some(store_item)
+                {
+                    let _: () = GuestFunction::from_addr_and_thumb_flag(store_item, false)
+                        .call_from_host(env, (widget,));
+                }
+            }
+        },
         ControlKind::BenchRow(panel, index) => {
+            let RowSelection::Panels { bench, .. } = layout.row_selection else {
+                let already_selected: bool = GuestFunction::from_addr_and_thumb_flag(layout.is_selected, false)
+                    .call_from_host(env, (control.button.widget,));
+                if already_selected {
+                    return ensure_row_visible(env, layout, control);
+                }
+                if ensure_row_visible(env, layout, control) {
+                    return true;
+                }
+                // Older BenchPanel versions handle row selection inside
+                // OnEvent. Use its original pointer route for those rows.
+                let rect = clipped(control);
+                if !visible(rect) {
+                    return false;
+                }
+                let x = (rect[0] + rect[2] / 2.) * layout.extent[0] / 480.;
+                let y = (rect[1] + rect[3] / 2.) * layout.extent[1] / 320.;
+                env.window_mut().ds_queue_ui_tap(x, y);
+                echo!("[DSnativeUI] selected {} via native bench touch", control.button.id);
+                return true;
+            };
             // Pointer selection normally updates each button before the panel
             // callback. Calling only SetSelectedItem updated the stats but left
             // the first weapon's native selected border lit indefinitely.
@@ -774,18 +804,28 @@ fn select_native(env: &mut Environment, control: &Control)->bool {
                 if end>=begin && end-begin<=8*128 && (end-begin)%8==0 {
                     for i in 0..(end-begin)/8 {
                         let widget=word(env,begin+i*8).unwrap_or(0);
-                        if word(env,widget)==Some(0x00a8_8628) {
+                        if word(env,widget)==Some(layout.bench_row) {
                             let _:()=GuestFunction::from_addr_and_thumb_flag(0x001c_da9c,false).call_from_host(env,(widget,i==index));
                         }
                     }
                 }
             }
-            let _: () = GuestFunction::from_addr_and_thumb_flag(0x002a_5ce8, false)
+            let _: () = GuestFunction::from_addr_and_thumb_flag(bench, false)
                 .call_from_host(env, (panel, index));
         }
         _ => (),
     }
-    ensure_row_visible(env, control)
+    ensure_row_visible(env, layout, control)
+}
+
+fn sync_selection(env: &mut Environment, layout: &Layout, control: &Control) {
+    let retry = layout.legacy() && matches!(control.kind, ControlKind::BenchRow(..))
+        && !row_in_view(control);
+    if select_native(env, layout, control) {
+        let mut state = STATE.lock().unwrap();
+        state.scroll_until = frame() + 12;
+        state.dirty |= retry;
+    }
 }
 
 fn row_in_view(c:&Control)->bool {
@@ -797,20 +837,9 @@ fn row_in_view(c:&Control)->bool {
     r[axis]>=clip[axis]-4. && r[axis]+r[axis+2]<=clip[axis]+clip[axis+2]+4.
 }
 
-fn ensure_row_visible(env: &mut Environment, control: &Control)->bool {
-    let window = control.window;
-    if row_in_view(control){return false;}
-    if window < 0x1000 {
-        return false;
-    }
-    let buffer = env.mem.alloc(16);
-    let _: () = GuestFunction::from_addr_and_thumb_flag(0x001d_f74c, false)
-        .call_from_host(env, (buffer.to_bits(), window));
-    let mut clip = [0.; 4];
-    for i in 0..4 {
-        clip[i] = f32::from_bits(word(env, buffer.to_bits() + i as u32 * 4).unwrap_or(0));
-    }
-    env.mem.free(buffer);
+fn ensure_row_visible(env: &mut Environment, layout: &Layout, control: &Control) -> bool {
+    if row_in_view(control) || control.window < 0x1000 { return false; }
+    let Some(clip) = control.clip else { return false; };
     if clip.iter().any(|n| !n.is_finite()) || clip[2] <= 16. || clip[3] <= 24. {
         return false;
     }
@@ -829,12 +858,13 @@ fn ensure_row_visible(env: &mut Environment, control: &Control)->bool {
     end[axis] += delta.clamp(-clip[axis+2]*0.65,clip[axis+2]*0.65);
     env.window_mut().ds_queue_action(format!(
         "swipe {} {} {} {}",
-        center[0], center[1], end[0], end[1]
+        center[0] * layout.extent[0] / 480., center[1] * layout.extent[1] / 320.,
+        end[0] * layout.extent[0] / 480., end[1] * layout.extent[1] / 320.
     ));
     echo!("[DSnativeUI] reveal {} delta={} axis={}",control.button.id,delta,axis);
     true
 }
-fn activate(env: &mut Environment, context: Context, control: Control) {
+fn activate(env: &mut Environment, layout: &Layout, context: Context, control: Control) {
     if !context.ready
         || word(env, control.button.widget) != Some(control.button.vtable)
         || byte(env, control.button.widget + 0x24) != Some(1)
@@ -847,15 +877,15 @@ fn activate(env: &mut Environment, context: Context, control: Control) {
             // Select this node through its native validator, then activate the
             // native purchase control. The game retains connectivity, price,
             // cart validation and its confirmation popup; no currency writes.
-            let was: bool = GuestFunction::from_addr_and_thumb_flag(0x001c_d9f4, false)
+            let was: bool = GuestFunction::from_addr_and_thumb_flag(layout.is_selected, false)
                 .call_from_host(env, (control.button.widget,));
             if !was {
-                let accepted: bool = GuestFunction::from_addr_and_thumb_flag(0x002a_0ab0, false)
+                let accepted: bool = GuestFunction::from_addr_and_thumb_flag(layout.bench_pre_interact, false)
                     .call_from_host(env, (control.button.widget, 0u32));
                 if !accepted {
                     return;
                 }
-                let _: () = GuestFunction::from_addr_and_thumb_flag(0x001c_da9c, false)
+                let _: () = GuestFunction::from_addr_and_thumb_flag(layout.set_selected, false)
                     .call_from_host(env, (control.button.widget, true));
             }
             let purchase = STATE
@@ -866,17 +896,17 @@ fn activate(env: &mut Environment, context: Context, control: Control) {
                 .find(|c| c.button.id == "BTN_PURCHASE")
                 .cloned();
             if let Some(purchase) = purchase {
-                activate(env, context, purchase);
+                activate(env, layout, context, purchase);
             }
         }
         ControlKind::Button => {
-            let function = word(env, control.button.vtable + 0x2c).unwrap_or(0);
+            let function = word(env, control.button.vtable + layout.action_slot).unwrap_or(0);
             if (0x1000..0x8c0000).contains(&(function & !1)) {
                 let _: () = GuestFunction::from_addr_with_thumb_bit(function)
                     .call_from_host(env, (control.button.widget,));
             }
         }
-        _ => {select_native(env, &control);},
+        _ => {select_native(env, layout, &control);},
     }
     echo!(
         "[DSnativeUI] activated {:?} {}",
@@ -886,16 +916,9 @@ fn activate(env: &mut Environment, context: Context, control: Control) {
 }
 
 pub(super) fn tick(env: &mut Environment) {
-    // Popup/pause vtables are only reverse-verified for the 1.3.34 binary.
-    // Do not run the current-build detector against the 1.3.11 iPad object
-    // graph; its stale vtable constants can turn the first frontend frame
-    // into a call through address 0x1000.
-    if !crate::ds_frontend_profile::is_current(env) {
-        return;
-    }
-    if !cfg!(target_os = "windows") || TICKING.swap(true, Ordering::Relaxed) {
-        return;
-    }
+    if !cfg!(target_os = "windows") { return; }
+    let Some(layout) = Layout::identify(env) else { return; };
+    if TICKING.swap(true, Ordering::Relaxed) { return; }
     struct Guard;
     impl Drop for Guard {
         fn drop(&mut self) {
@@ -903,7 +926,7 @@ pub(super) fn tick(env: &mut Environment) {
         }
     }
     let _guard = Guard;
-    let context = detect(env);
+    let context = detect(env, layout);
     let was_active = ACTIVE.swap(context.is_some(), Ordering::Relaxed);
     if context.is_some() && !was_active {
         // A gameplay request queued before the native popup opened must not
@@ -939,12 +962,12 @@ pub(super) fn tick(env: &mut Environment) {
                 .context
                 .is_some_and(|old| old.same_owner(context) && old.ready == context.ready)
             && state.requests.is_empty()
-            && !state.dirty
+            && (!state.dirty || frame() < state.scroll_until)
         {
             return;
         }
     }
-    let controls = collect(env, context);
+    let controls = collect(env, layout, context);
     let (requests, dirty, previous) = {
         let mut state = STATE.lock().unwrap();
         let changed = state.context.is_none_or(|old| !old.same_owner(context));
@@ -1022,23 +1045,29 @@ pub(super) fn tick(env: &mut Environment) {
                     })
                     .unwrap_or(usize::MAX)
             });
-        if became_ready && selected(&state).is_some_and(|c|matches!(c.kind,ControlKind::StoreRow(..)|ControlKind::BenchRow(..))) {
-            state.dirty=true;
+        if became_ready {
+            if matches!(context.kind, Kind::Store | Kind::Bench) {
+                echo!("[DSnativeUI] ready {:?} mode={} controls={}", context.kind, context.mode, state.controls.len());
+            }
+            if !layout.legacy() && selected(&state).is_some_and(|c|matches!(c.kind,ControlKind::StoreRow(..)|ControlKind::BenchRow(..))) {
+                state.dirty=true;
+            }
         }
         if let Some(id)=restore_report {
             if let Some(control)=selected(&state) {
                 echo!("[DSnativeUI] restored {:?} requested={} focus={} rect={:?} clip={:?}",context.kind,id,control.button.id,control.button.rect,control.clip);
             }
         }
+        let dirty = frame() >= state.scroll_until && std::mem::take(&mut state.dirty);
         (
             std::mem::take(&mut state.requests),
-            std::mem::take(&mut state.dirty),
+            dirty,
             selected(&state).cloned(),
         )
     };
     if dirty {
         if let Some(control) = previous {
-            if select_native(env,&control){STATE.lock().unwrap().scroll_until=frame()+12;}
+            sync_selection(env, layout, &control);
         }
     }
     // Match frontend cancellation semantics: a cancel received in this frame
@@ -1060,7 +1089,7 @@ pub(super) fn tick(env: &mut Environment) {
                 state.requests.clear();state.requests.push((context,action));
                 if frame()>=state.scroll_until {
                     state.scroll_until=frame()+12;drop(state);
-                    if let Some(control)=hidden {ensure_row_visible(env,&control);}
+                    if let Some(control)=hidden {ensure_row_visible(env,layout,&control);}
                 }
                 continue;
             }
@@ -1144,18 +1173,21 @@ pub(super) fn tick(env: &mut Environment) {
                     } else {
                         let buttons: Vec<Button> =
                             state.controls.iter().map(|c| c.button.clone()).collect();
+                        let previous = state.focus;
                         state.focus = nearest(&buttons, state.focus, action);
-                        selection = selected(&state).cloned();
+                        if !layout.legacy() || state.focus != previous {
+                            selection = selected(&state).cloned();
+                        }
                     }
                     }
                 }
             }
         }
         if let Some(control) = selection {
-            if select_native(env,&control){STATE.lock().unwrap().scroll_until=frame()+12;}
+            sync_selection(env, layout, &control);
         }
         if let Some(control) = activation {
-            activate(env, context, control);
+            activate(env, layout, context, control);
             break;
         }
     }

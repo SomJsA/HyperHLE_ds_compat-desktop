@@ -41,6 +41,7 @@ pub(crate) struct State {
     checked: bool,
     armed: bool,
     legacy_loading_draw: Option<u32>,
+    legacy_widget_draws: Option<[u32; 2]>,
     trace_enabled: bool,
     trace_draw: bool,
     guard_enabled: bool,
@@ -101,6 +102,30 @@ fn preflight(env: &Environment, binary: crate::ds_frontend_profile::Binary) -> b
     ok
 }
 
+fn prime_widget_focus(env: &mut Environment) {
+    let Some(layout) = crate::ds_frontend_controller::legacy_focus_profile(env) else { return; };
+    let draws = layout.draws;
+    if !draws.iter().all(|&address| word(env, address) == Some(0xe92d_40f0)
+        && word(env, address + 4) == Some(0xe28d_700c)) {
+        return;
+    }
+    for address in draws {
+        env.mem.write(MutPtr::<u32>::from_bits(address), BKPT);
+        env.cpu.invalidate_cache_range(address, 4);
+    }
+    env.framework_state.opengles.ds_frontend_trace.legacy_widget_draws = Some(draws);
+    crate::ds_frontend_controller::arm_legacy_focus();
+    echo!("[DSlegacyFocus] original WidgetHandler draws armed");
+}
+
+fn replace_loading_footer(env: &mut Environment) {
+    let Some(site) = crate::ds_frontend_controller::loading_footer_draw_site(env) else { return; };
+    env.mem.write(MutPtr::<u32>::from_bits(site), 0xe1a0_0000);
+    env.cpu.invalidate_cache_range(site, 4);
+    crate::ds_frontend_controller::arm_loading_footer();
+    echo!("[DSloadingUI] replaced native continue label at {site:#x}");
+}
+
 pub(crate) fn prime(env: &mut Environment) {
     if !env.framework_state.opengles.ds_frontend_trace.checked {
         env.framework_state.opengles.ds_frontend_trace.checked = true;
@@ -118,11 +143,13 @@ pub(crate) fn prime(env: &mut Environment) {
             return;
         }
         let Some(binary) = crate::ds_frontend_profile::identify(env) else {
+            if input_enabled { prime_widget_focus(env); }
             if let Some(draw) = crate::ds_frontend_controller::legacy_loading_draw_site(env) {
                 env.mem.write(MutPtr::<u32>::from_bits(draw), BKPT);
                 env.cpu.invalidate_cache_range(draw, 4);
                 env.framework_state.opengles.ds_frontend_trace.legacy_loading_draw = Some(draw);
                 echo!("[DSloadingUI] legacy input armed at {draw:#x}");
+                if input_enabled { replace_loading_footer(env); }
                 return;
             }
             echo!("[DSfrontend] unsupported binary; trace skipped");
@@ -132,23 +159,22 @@ pub(crate) fn prime(env: &mut Environment) {
         let current = binary == crate::ds_frontend_profile::Binary::Current134;
         let known = preflight(env, binary)
             && (!cfg!(target_os="windows") || !input_enabled || !current || crate::ds_frontend_controller::native_difficulty_verified(env))
-            && (!cfg!(target_os="windows") || !input_enabled || !current || crate::ds_frontend_controller::native_modal_verified(env))
-            && (!cfg!(target_os="windows") || !input_enabled || !current || word(env,0x0026_b018)==Some(0xeb00_0381));
+            && (!cfg!(target_os="windows") || !input_enabled || !current || crate::ds_frontend_controller::native_modal_verified(env));
         if !known {
             echo!("[DSfrontend] unsupported binary; trace skipped");
             return;
         }
-        if input_enabled { crate::ds_frontend_controller::activate(); }
+        if input_enabled {
+            crate::ds_frontend_controller::activate();
+            prime_widget_focus(env);
+        }
         for &(a, _, event) in profile_sites {
             if matches!(event,"widget.draw"|"loading.draw")&&(!cfg!(target_os="windows")||!input_enabled){continue;}
             env.mem.write(MutPtr::<u32>::from_bits(a), BKPT);
             env.cpu.invalidate_cache_range(a, 4);
         }
-        if cfg!(target_os="windows") && input_enabled && current {
-            // Replace only the bottom touch-to-continue string with PC input
-            // sprites. Keep original loading readiness/continuation unchanged.
-            env.mem.write(MutPtr::<u32>::from_bits(0x0026_b018),0xe1a0_0000);
-            env.cpu.invalidate_cache_range(0x0026_b018,4);
+        if cfg!(target_os="windows") && input_enabled {
+            replace_loading_footer(env);
         }
         env.framework_state.opengles.ds_frontend_trace.trace_enabled = trace_enabled;
         env.framework_state.opengles.ds_frontend_trace.armed = true;
@@ -175,7 +201,8 @@ pub(crate) fn present(env: &mut Environment) {
     prime(env);
     let state = &mut env.framework_state.opengles.ds_frontend_trace;
     if state.armed { state.frame += 1; }
-    if crate::ds_frontend_controller::enabled() || crate::ds_frontend_controller::loading_active() {
+    if crate::ds_frontend_controller::enabled() || crate::ds_frontend_controller::loading_active()
+        || crate::ds_frontend_controller::has_legacy_focus() {
         // This is the one per-frame boundary that is present even when a
         // menu does not issue a color-buffer clear. Drain queued focus changes
         // and page requests here.
@@ -186,6 +213,12 @@ pub(crate) fn present(env: &mut Environment) {
 pub(crate) fn handle_breakpoint(env: &mut Environment) -> bool {
     let pc = env.cpu.regs()[Cpu::PC];
     let state = &env.framework_state.opengles.ds_frontend_trace;
+    if state.legacy_widget_draws.is_some_and(|draws| draws.contains(&pc)) {
+        crate::ds_frontend_controller::observe_legacy_focus(env, env.cpu.regs()[0]);
+        crate::ds_frontend_controller::observe_ui_handler(env, env.cpu.regs()[0]);
+        replay_stack_instruction(env, pc, 0xe92d_40f0);
+        return true;
+    }
     if state.legacy_loading_draw == Some(pc) {
         crate::ds_frontend_controller::observe_loading(env, env.cpu.regs()[0]);
         replay_stack_instruction(env, pc, crate::ds_frontend_controller::LOADING_DRAW_PUSH);
