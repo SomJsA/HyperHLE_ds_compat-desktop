@@ -7,13 +7,14 @@ on:
         description: Candidate platform
         default: all
         type: choice
-        options: [all, windows, linux, macos, linux-exit-diagnostic]
+        options: [all, windows, linux, macos, linux-exit-diagnostic, windows-r6-hosted-acceptance]
 
 permissions:
   contents: read
 
 jobs:
   targets:
+    if: inputs.platform != 'windows-r6-hosted-acceptance'
     runs-on: ubuntu-slim
     outputs:
       include: ${{ steps.matrix.outputs.include }}
@@ -45,7 +46,88 @@ jobs:
           print("include=" + json.dumps(include))
           PY
 
+  windows-r6-hosted-acceptance:
+    if: inputs.platform == 'windows-r6-hosted-acceptance'
+    name: R6 WinX86 hosted installer acceptance
+    runs-on: windows-2022
+    timeout-minutes: 70
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CMAKE_BUILD_PARALLEL_LEVEL: "2"
+      CARGO_PROFILE_RELEASE_DEBUG: "1"
+    steps:
+      - uses: actions/checkout@v4
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "false"
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Checkout and verify frozen R6 source
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_ARCH -ne 'X64') {
+            throw 'A GitHub-hosted Windows x64 runner is required.'
+          }
+          $source = Join-Path $env:RUNNER_TEMP 'ds-r6-hosted-source'
+          $patch = Join-Path $PWD.Path 'tools/r09-desktop/windows-acceptance/51abfb55-LauncherShell.patch'
+          if ((Get-FileHash -LiteralPath $patch -Algorithm SHA256).Hash -ne 'ff1e86d06494d6b63fb7080b7a574db08e3f97a537d74b5ddfd7727efc562706') {
+            throw 'Frozen launcher patch SHA-256 mismatch.'
+          }
+          git -c core.autocrlf=true worktree add --detach $source 146c69fed9540d3bcef462d3395cde37f793fc93
+          if ($LASTEXITCODE -ne 0) { throw 'Frozen R6 source checkout failed.' }
+          git -C $source -c core.autocrlf=true apply --index $patch
+          if ($LASTEXITCODE -ne 0) { throw 'Frozen launcher patch did not apply.' }
+          $tree = git -C $source write-tree
+          if ($LASTEXITCODE -ne 0 -or $tree -ne '215801feebce3d7a4ab44a5b5a98a27dd5115513') {
+            throw 'R6 source did not reproduce the frozen combined tree.'
+          }
+          "DS_R6_SOURCE=$source" >> $env:GITHUB_ENV
+
+      - name: Checkout pinned R6 libraries and Boost headers
+        shell: bash
+        env:
+          BOOST_SHA256: "205666dea9f6a7cfed87c7a6dfbeb52a2c1b9de55712c9c1a87735d7181452b6"
+        run: |
+          cd "$(cygpath -u "$DS_R6_SOURCE")"
+          git -c http.version=HTTP/1.1 submodule update --init --depth 1 --jobs 4 -- vendor/dynarmic vendor/libxml2 vendor/openal-soft vendor/stb
+          archive=boost_1_81_0.tar.gz
+          curl -fSL --retry 3 -o "$archive" "https://archives.boost.io/release/1.81.0/source/$archive"
+          python -c 'import hashlib, os, sys; assert hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest() == os.environ["BOOST_SHA256"]' "$archive"
+          mkdir -p vendor/boost
+          tar -xzf "$archive" -C vendor/boost --strip-components=1 boost_1_81_0/boost
+
+      - name: Rebuild native R6 WinX86 runtime and symbols
+        shell: bash
+        run: |
+          cd "$(cygpath -u "$DS_R6_SOURCE")"
+          rustup target add x86_64-pc-windows-msvc
+          rustc -vV
+          cargo build --locked --release --bin touchHLE --target x86_64-pc-windows-msvc
+
+      - name: Verify Lean payload and exercise the two install paths
+        shell: powershell
+        run: |
+          .\tools\r09-desktop\windows-acceptance\Invoke-HostedR6Acceptance.ps1 -SourceDirectory $env:DS_R6_SOURCE -OutputDirectory (Join-Path $env:RUNNER_TEMP 'ds-r6-hosted')
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r6-winx86-hosted-evidence
+          path: |
+            ${{ runner.temp }}/ds-r6-hosted/Evidence/*.json
+            ${{ runner.temp }}/ds-r6-hosted/Evidence/*.log
+            ${{ runner.temp }}/ds-r6-hosted/Acceptance/Evidence/*.json
+            ${{ runner.temp }}/ds-r6-hosted/Acceptance/Evidence/*.log
+            ${{ runner.temp }}/ds-r6-hosted/Acceptance/Evidence/*.out
+            ${{ runner.temp }}/ds-r6-hosted/Acceptance/Evidence/*.err
+          if-no-files-found: ignore
+          retention-days: 3
+
   build:
+    if: inputs.platform != 'windows-r6-hosted-acceptance'
     needs: targets
     name: ${{ matrix.package }}
     runs-on: ${{ matrix.runner }}
