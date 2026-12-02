@@ -44,7 +44,7 @@ native close-path evidence, not gameplay performance or long-session acceptance.
 
 The Windows Dead Space close path now enables handoff by default;
 `TOUCHHLE_DS_EXIT_MUTEX_HANDOFF=0` retains the old behavior for comparison.
-The lifecycle observer and handoff use the same bundle scope. It includes
+On Windows the lifecycle observer and handoff use the same bundle scope. It includes
 `com.ea.deadspace.bv`, `com.ea.deadspace.ipad.bv`, and `com.ea.deadspace.inc`.
 The latter two are the bundle IDs of the supported iPad editions and the
 early iPhone edition. Compare their native close paths independently.
@@ -52,6 +52,26 @@ Coroutine tests exercise the real unlock and round-robin relock: only the final
 recursive decrement yields, the waiter becomes owner exactly once, disabled
 immediate reacquisition remains possible, and errors/uncontended release do not
 yield. No new API, unsafe scheduling primitive or forced lock ownership is used.
+
+## Linux difficulty-screen close
+
+The VMware Debian 13.8 probe recorded the resign callback waiting on a recursive
+lock still owned by the rendering thread, with repeated final releases at guest
+return points `0x00530a14` and `0x005307a0`. Both point to
+`im::ThreadLock::Unlock`, which sends the ObjC `unlock` selector. The original
+1.3.34 Mach-O constructor's class reference binds to `NSRecursiveLock`.
+
+Linux enables the scheduling handoff during the native exit callbacks for the
+verified bundle, version and executable hash. The final `NSRecursiveLock`
+release yields only when the actual exit thread is waiting on that lock. The
+normal scheduler relocks it for a waiter. The shared unlock used by
+`pthread_cond_wait` and `pthread_cond_timedwait` keeps its existing
+unlock-and-register sequence. Windows retains its previous handoff.
+
+`TOUCHHLE_DS_EXIT_MUTEX_HANDOFF=0` selects the same-binary control.
+`TOUCHHLE_DS_LIFECYCLE_TRACE=1` reports an applied Linux handoff as
+`objc_mutex_handoff`. The earlier `mutex_released` line describes the shared
+unlock, whose Windows handoff flag is disabled on Linux.
 
 ## R6 legacy shutdown verification
 

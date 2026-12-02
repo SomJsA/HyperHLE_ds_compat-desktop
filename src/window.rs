@@ -31,6 +31,9 @@ mod ds_control_inbox;
 pub(crate) mod ds_hud_commands;
 #[path = "ds_weapon_input.rs"]
 mod ds_weapon_input;
+#[cfg(target_os = "linux")]
+#[path = "ds_linux_quit.rs"]
+mod ds_linux_quit;
 
 const DS_GAMEPAD_START_HOLD: Duration = Duration::from_millis(650);
 
@@ -1025,7 +1028,26 @@ fn macro_key_matches(name: &str, k: sdl2::keyboard::Keycode) -> bool {
 /// When set, the right mouse button holds a touch there (aim) and the left
 /// button taps the same spot (fire); the legacy right-button tilt handling
 /// is disabled so the two do not fight. Unset = original behaviour.
-pub(crate) fn ds_native_inputs() -> bool { std::env::var("TOUCHHLE_DS_NATIVE_INPUTS").as_deref() == Ok("1") }
+pub(crate) fn ds_native_inputs() -> bool {
+    let requested = std::env::var("TOUCHHLE_DS_NATIVE_INPUTS");
+    #[cfg(target_os = "linux")]
+    if matches!(&requested, Err(std::env::VarError::NotPresent)) {
+        return DS_LINUX_NATIVE_INPUTS_DEFAULT.load(std::sync::atomic::Ordering::Relaxed);
+    }
+    requested.as_deref() == Ok("1")
+}
+
+#[cfg(target_os = "linux")]
+static DS_LINUX_NATIVE_INPUTS_DEFAULT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "linux")]
+pub(crate) fn ds_set_linux_native_inputs_default(enabled: bool) {
+    DS_LINUX_NATIVE_INPUTS_DEFAULT.store(enabled, std::sync::atomic::Ordering::Relaxed);
+    if enabled && std::env::var_os("TOUCHHLE_DS_NATIVE_INPUTS").is_none() {
+        echo!("[DSinput] using native inputs by default for verified Linux 1.3.34");
+    }
+}
 pub(crate) fn ds_native_pointer_enabled() -> bool {
     cfg!(target_os="windows") && ds_native_inputs()
         && std::env::var("TOUCHHLE_DS_SOFTWARE_CURSOR").as_deref() != Ok("0")
@@ -1635,7 +1657,18 @@ impl Window {
             "退出游戏？", "将关闭当前游戏进程。\n进度以最近一次游戏内自动保存为准。\n是否退出？", Some(&self.window), None) {
             Ok(messagebox::ClickedButton::CustomButton(button)) => button.button_id == 1,
             Ok(messagebox::ClickedButton::CloseButton) => false,
-            Err(error) => { echo!("[DSquit] confirmation failed; game retained: {error}"); false }
+            Err(error) => {
+                #[cfg(target_os = "linux")]
+                {
+                    echo!("[DSquit] SDL message box unavailable: {error}");
+                    self.ds_confirm_linux_quit()
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    echo!("[DSquit] confirmation failed; game retained: {error}");
+                    false
+                }
+            }
         });
         if fullscreen == sdl2::video::FullscreenType::True {
             if let Err(error) = self.window.set_fullscreen(fullscreen) {
@@ -1648,6 +1681,28 @@ impl Window {
             if recapture { self.ds_set_mouse_capture(true, "quit cancelled"); }
         }
         confirmed
+    }
+
+    #[cfg(target_os = "linux")]
+    fn ds_confirm_linux_quit(&mut self) -> bool {
+        let mut controller_events = Vec::new();
+        let result = ds_linux_quit::confirm(
+            &self.window,
+            &mut self.event_pump,
+            &mut controller_events,
+        );
+        // Apply controller changes through the normal event path once the
+        // dialog is gone, without replaying any modal keyboard or mouse input.
+        for event in controller_events {
+            if let Err(error) = self._sdl_ctx.event().and_then(|events| events.push_event(event)) {
+                echo!("[DSquit] could not restore controller event: {error}");
+            }
+        }
+        self.window.raise();
+        result.unwrap_or_else(|error| {
+            echo!("[DSquit] software confirmation failed; game retained: {error}");
+            false
+        })
     }
 
     fn ds_sample_native_inputs(&mut self, options: &Options, focused: bool) {
@@ -2212,6 +2267,10 @@ impl Window {
             log!("Warning: poll_for_events called off main stack, skipping");
             return;
         }
+        #[cfg(target_os = "linux")]
+        if !self.enable_event_polling {
+            return;
+        }
         if self.backgrounded && self.event_queue.is_empty() && self.high_priority_event.is_none() {
             self.wait_until_foreground();
             return;
@@ -2699,6 +2758,8 @@ impl Window {
         if ui_capture || self.ds_capture_suspended || self.ds_gamepad_cursor_mode || !ds_native_hud_enabled() {
             self.pad_weapons.clear();
         } else if let Some(command)=self.pad_weapons.tick(ds_weapon_ms()) {ds_queue_hud(command);}
+        #[cfg(target_os = "linux")]
+        let mut handled_quit = false;
         while self.enable_event_polling {
             use sdl2::event::Event as E;
             let mut event = if let Some(e) = previous_event.take() {
@@ -3083,7 +3144,21 @@ impl Window {
                     continue;
                 }
                 E::Quit { .. } => {
-                    if !self.ds_confirm_quit() { continue; }
+                    // The X11 close path can enqueue paired quit events.
+                    // A cancelled request must not open a second prompt.
+                    #[cfg(target_os = "linux")]
+                    if std::mem::replace(&mut handled_quit, true) {
+                        continue;
+                    }
+                    if !self.ds_confirm_quit() {
+                        continue;
+                    }
+                    if cfg!(target_os = "linux") {
+                        // Native UIKit exit callbacks can poll again during shutdown.
+                        self.enable_event_polling = false;
+                        self.event_queue.push_back(Event::Quit);
+                        return;
+                    }
                     Event::Quit
                 },
                 E::MouseButtonDown {

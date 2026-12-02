@@ -14,7 +14,7 @@ struct Trace {
 
 pub(crate) fn configured() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    cfg!(target_os="windows") && *ENABLED.get_or_init(||
+    cfg!(any(target_os = "windows", target_os = "linux")) && *ENABLED.get_or_init(||
         std::env::var("TOUCHHLE_DS_LIFECYCLE_TRACE").as_deref()==Ok("1"))
 }
 
@@ -25,8 +25,26 @@ pub(crate) fn supports_bundle(bundle_id: &str) -> bool {
     )
 }
 
+pub(crate) fn enabled_for(env: &Environment) -> bool {
+    if !configured() {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        crate::ds_frontend_profile::verified_current_134(
+            env.bundle.bundle_identifier(),
+            env.bundle.bundle_version(),
+            env.bins.first().and_then(|binary| binary.executable_sha256),
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        supports_bundle(env.bundle.bundle_identifier())
+    }
+}
+
 pub(crate) fn point(env: &mut Environment, stage: &'static str) {
-    if stage == "begin" && configured() && supports_bundle(env.bundle.bundle_identifier()) {
+    if stage == "begin" && enabled_for(env) {
         let now=Instant::now();
         env.framework_state.exit_trace_state().trace=Some(Trace {
             started:now,last_report:now,stage,points:0,reports:0,

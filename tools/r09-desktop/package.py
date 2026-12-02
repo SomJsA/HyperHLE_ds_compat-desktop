@@ -108,7 +108,11 @@ def main():
     parser.add_argument("--launcher", type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--cross-build", action="store_true", help="record header validation without executing a foreign target")
+    parser.add_argument("--exit-diagnostic", action="store_true",
+                        help="package only a native Linux x86_64 runtime for an isolated exit trace")
     args = parser.parse_args()
+    if args.exit_diagnostic and (args.target != "linux-x86_64" or args.cross_build or args.launcher):
+        parser.error("exit diagnostics require a native Linux x86_64 runtime")
     system, expected_machine = MACHINES[args.target]
     if machine(args.runtime, system) != expected_machine:
         parser.error("runtime architecture does not match the selected target")
@@ -125,6 +129,8 @@ def main():
     pins = {path: oid.split()[-1] for oid, path in (line.split("\t", 1) for line in submodules.splitlines())}
     args.output.mkdir(parents=True, exist_ok=True)
     stem = f"{PRODUCT}-{TAG}-{args.target}"
+    if args.exit_diagnostic:
+        stem = f"{PRODUCT}-r0.9-linux-x86_64-exit-diagnostic"
     suffix = ".tar.gz" if system == "linux" else ".zip"
     archive = args.output.resolve() / (stem + suffix)
     checksum = archive.with_suffix(archive.suffix + ".sha256")
@@ -139,19 +145,22 @@ def main():
         else:
             executable = stage / ("touchHLE.exe" if system == "windows" else "touchHLE")
             shutil.copy2(args.runtime, executable)
-            copy_data(stage)
+            if not args.exit_diagnostic:
+                copy_data(stage)
             if system == "windows":
                 shutil.copy2(args.launcher, stage / "DeadSpace Launcher.exe")
                 # A flat candidate package keeps settings and test progress under its own root.
                 (stage / "DeadSpace-Launcher.ini").write_text("save_mode=便携（启动器目录）\n", encoding="utf-8")
             else:
                 executable.chmod(0o755)
-                launcher = stage / "Start Dead Space Mobile.sh"
-                shutil.copy2(ROOT / "tools/r09-desktop/run-linux.sh", launcher)
-                launcher.chmod(0o755)
+                if not args.exit_diagnostic:
+                    launcher = stage / "Start Dead Space Mobile.sh"
+                    shutil.copy2(ROOT / "tools/r09-desktop/run-linux.sh", launcher)
+                    launcher.chmod(0o755)
 
         shutil.copy2(ROOT / "LICENSE", stage / "LICENSE")
-        shutil.copy2(ROOT / "tools/r09-desktop/README.md", stage / "README.md")
+        if not args.exit_diagnostic:
+            shutil.copy2(ROOT / "tools/r09-desktop/README.md", stage / "README.md")
         start = None if args.cross_build else check_start(executable, stage, implementation)
         metadata = {
             "candidate": TAG,
@@ -163,6 +172,9 @@ def main():
             "runtime": executable.relative_to(stage).as_posix(),
             "runtime_sha256": sha256(executable),
         }
+        if args.exit_diagnostic:
+            metadata["purpose"] = "native-exit-trace"
+            metadata["requires_existing_candidate_assets"] = True
         (stage / "candidate.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
         if system == "linux":
             with tarfile.open(archive, "x:gz") as package:

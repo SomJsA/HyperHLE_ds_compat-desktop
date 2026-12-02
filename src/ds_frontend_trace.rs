@@ -169,7 +169,14 @@ pub(crate) fn prime(env: &mut Environment) {
             prime_widget_focus(env);
         }
         for &(a, _, event) in profile_sites {
-            if matches!(event,"widget.draw"|"loading.draw")&&(!cfg!(target_os="windows")||!input_enabled){continue;}
+            if event == "widget.draw" && (!input_enabled || !cfg!(target_os = "windows")) {
+                continue;
+            }
+            if event == "loading.draw"
+                && (!input_enabled || !crate::ds_frontend_profile::supports_loading_input(env))
+            {
+                continue;
+            }
             env.mem.write(MutPtr::<u32>::from_bits(a), BKPT);
             env.cpu.invalidate_cache_range(a, 4);
         }

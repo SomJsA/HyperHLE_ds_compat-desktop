@@ -7,6 +7,42 @@
 
 use crate::Environment;
 
+/// Exact original 1.3.34 executable used by the native input and JIT paths.
+#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64"), test))]
+pub(crate) const ORIGINAL_1_3_34_SHA256: [u8; 32] = [
+    0x47, 0x32, 0xdb, 0x25, 0x74, 0x30, 0x0a, 0x54,
+    0x07, 0xb7, 0x83, 0xc7, 0x2e, 0x0c, 0xaa, 0x60,
+    0x02, 0xe9, 0x61, 0x44, 0x13, 0x79, 0xcb, 0xb8,
+    0x6e, 0xf5, 0x78, 0x0f, 0xa0, 0x6d, 0x36, 0xf0,
+];
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn verified_current_134(
+    bundle_id: &str,
+    version: &str,
+    executable_sha256: Option<[u8; 32]>,
+) -> bool {
+    bundle_id == "com.ea.deadspace.bv"
+        && version == "1.3.34"
+        && executable_sha256 == Some(ORIGINAL_1_3_34_SHA256)
+}
+
+pub(crate) fn supports_loading_input(env: &Environment) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        verified_current_134(
+            env.bundle.bundle_identifier(),
+            env.bundle.bundle_version(),
+            env.bins.first().and_then(|binary| binary.executable_sha256),
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = env;
+        cfg!(target_os = "windows")
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Binary {
     Current134,
@@ -118,6 +154,17 @@ pub(crate) fn verified_ipad1311(env: &Environment) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linux_default_needs_the_exact_current_executable() {
+        let original = Some(ORIGINAL_1_3_34_SHA256);
+        assert!(verified_current_134("com.ea.deadspace.bv", "1.3.34", original));
+        assert!(!verified_current_134("com.ea.deadspace.bv", "1.3.34", None));
+        assert!(!verified_current_134("com.ea.deadspace.bv", "1.3.34", Some([0; 32])));
+        assert!(!verified_current_134("com.ea.deadspace.bv", "1.0.1", original));
+        assert!(!verified_current_134("com.ea.deadspace.ipad.bv", "1.3.11", original));
+        assert!(!verified_current_134("com.ea.deadspace.ipad.bv", "1.3.34", original));
+    }
 
     #[test]
     fn current_addresses_stay_pinned() {

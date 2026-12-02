@@ -95,7 +95,7 @@ pub(super) fn legacy_draw_site(env: &Environment) -> Option<u32> {
 // The native pointer-release handler in World reads +0x30. The other
 // verified handlers read +0x34 before signalling the world to start.
 fn owner_layout(env: &Environment, owner: u32) -> Option<(u32, bool)> {
-    if !cfg!(target_os = "windows") || owner == 0 {
+    if owner == 0 || !crate::ds_frontend_profile::supports_loading_input(env) {
         return None;
     }
     let vptr = word(env, owner)?;
@@ -144,12 +144,13 @@ pub(super) fn observe(env: &Environment, owner: u32) {
 }
 
 pub(super) fn active() -> bool {
-    cfg!(target_os = "windows")
-        && OWNER.load(Relaxed) != 0
+    // Only observe() can register an owner, after checking its binary and layout.
+    OWNER.load(Relaxed) != 0
         && (crate::window::DS_FRAME_COUNTER
             .load(Relaxed)
             .saturating_sub(FRAME.load(Relaxed))
-            <= 2 || (IPAD_WAIT_PAGE.load(Relaxed) && READY.load(Relaxed) && ipad_loading_page()))
+            <= 2
+            || (IPAD_WAIT_PAGE.load(Relaxed) && READY.load(Relaxed) && ipad_loading_page()))
 }
 fn ipad_loading_page() -> bool {
     matches!(super::state(), 15..=17)

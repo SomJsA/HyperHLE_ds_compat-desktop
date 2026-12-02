@@ -27,6 +27,8 @@ pub struct MutexState {
     // Only the Windows Dead Space close path may enable this handoff.
     // Normal execution and other profiles retain their existing scheduler.
     exit_handoff: bool,
+    #[cfg(any(target_os = "linux", test))]
+    linux_exit_waiter: Option<ThreadId>,
     exit_trace: bool,
     exit_trace_releases: u32,
 }
@@ -134,6 +136,22 @@ impl Environment {
     /// Prevent cooperative mutex starvation during the native close
     /// callbacks. No callback is bypassed and no mutex ownership is forged.
     pub(crate) fn begin_pc_exit_mutex_handoff(&mut self) {
+        #[cfg(target_os = "linux")]
+        {
+            let enable_handoff = crate::ds_frontend_profile::verified_current_134(
+                self.bundle.bundle_identifier(),
+                self.bundle.bundle_version(),
+                self.bins.first().and_then(|binary| binary.executable_sha256),
+            ) && std::env::var("TOUCHHLE_DS_EXIT_MUTEX_HANDOFF").as_deref() != Ok("0");
+            self.mutex_state.linux_exit_waiter = enable_handoff.then_some(self.current_thread);
+            self.mutex_state.exit_trace = crate::ds_exit_trace::enabled_for(self);
+            if self.mutex_state.exit_trace {
+                echo!(
+                    "[DSexit] mutex_handoff={}",
+                    self.mutex_state.linux_exit_waiter.is_some()
+                );
+            }
+        }
         if !cfg!(target_os = "windows")
             || !crate::ds_exit_trace::supports_bundle(self.bundle.bundle_identifier())
         {
@@ -145,6 +163,31 @@ impl Environment {
         if self.mutex_state.exit_trace {
             echo!("[DSexit] mutex_handoff={}", self.mutex_state.exit_handoff);
         }
+    }
+
+    /// Release from the ObjC NSRecursiveLock unlock method. The verified Linux
+    /// close callback can wait while the owner repeatedly reacquires this
+    /// lock. A final release gives its existing waiter a scheduling chance.
+    /// Keep this at the ObjC boundary, outside pthread condition wait's
+    /// unlock-and-register sequence.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn unlock_ns_recursive_mutex(&mut self, mutex_id: MutexId) -> Result<u32, i32> {
+        let result = self.unlock_mutex(mutex_id);
+        if let (Ok(0), Some(waiter)) = (result, self.mutex_state.linux_exit_waiter) {
+            if matches!(
+                &self.threads[waiter].blocked_by,
+                super::ThreadBlock::Mutex(waiting_on) if *waiting_on == mutex_id
+            ) {
+                if self.mutex_state.exit_trace {
+                    echo!(
+                        "[DSexit] objc_mutex_handoff id={} owner={} waiter={}",
+                        mutex_id, self.current_thread, waiter
+                    );
+                }
+                self.yield_thread(super::ThreadBlock::NotBlocked);
+            }
+        }
+        result
     }
 
     /// Relock mutex that was just unblocked. This should probably only be used
@@ -403,6 +446,50 @@ mod exit_handoff_tests {
         let CoroutineResult::Return(env) = worker.resume(env) else { panic!("disabled candidate yielded") };
         assert!(env.mutex_state.mutex_is_locked_by(id, 1));
         assert!(matches!(env.threads[0].blocked_by, ThreadBlock::Mutex(_)));
+    }
+
+    #[test]
+    fn linux_handoff_yields_on_final_objc_release_for_exit_waiter() {
+        let _serial = TEST_MUTEX.lock().unwrap();
+        let mut env = environment();
+        let id = env.mutex_state.init_mutex(MutexType::PTHREAD_MUTEX_RECURSIVE);
+        assert_eq!(env.lock_mutex(id), Ok(1));
+        waiting(&mut env, id);
+        let reached_final_release = std::rc::Rc::new(std::cell::Cell::new(false));
+        let in_worker = reached_final_release.clone();
+        let mut worker = Coroutine::new(move |yielder, mut env: Environment| {
+            env.with_yielder(yielder, move |env| {
+                // A different waiter and the shared pthread unlock path keep
+                // the current coroutine running.
+                env.mutex_state.linux_exit_waiter = Some(1);
+                assert_eq!(env.unlock_ns_recursive_mutex(id), Ok(0));
+                assert_eq!(env.lock_mutex(id), Ok(1));
+                env.mutex_state.linux_exit_waiter = Some(0);
+                assert_eq!(env.unlock_mutex(id), Ok(0));
+                assert_eq!(env.lock_mutex(id), Ok(1));
+                assert_eq!(env.lock_mutex(id), Ok(2));
+                assert_eq!(env.unlock_ns_recursive_mutex(id), Ok(1));
+                assert!(env.mutex_state.mutex_is_locked_by(id, 1));
+                in_worker.set(true);
+                assert_eq!(env.unlock_ns_recursive_mutex(id), Ok(0));
+            });
+            env
+        });
+        let CoroutineResult::Yield(mut env) = worker.resume(env) else {
+            panic!("the final ObjC unlock did not yield")
+        };
+        assert!(reached_final_release.get());
+        assert!(!env.mutex_state.mutex_is_locked(id));
+        assert_eq!(env.schedule_next_thread(), 0);
+        assert!(env.mutex_state.mutex_is_locked_by(id, 0));
+        assert_eq!(
+            env.mutex_state.trace_lock(id),
+            Some((MutexType::PTHREAD_MUTEX_RECURSIVE, 1, 0))
+        );
+        env.current_thread = 0;
+        assert_eq!(env.unlock_ns_recursive_mutex(id), Ok(0));
+        env.current_thread = 1;
+        assert!(matches!(worker.resume(env), CoroutineResult::Return(_)));
     }
 
     #[test]
