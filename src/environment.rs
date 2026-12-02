@@ -930,6 +930,12 @@ impl Environment {
         }
 
         env.cpu.branch(entry_point_addr);
+        #[cfg(target_os = "linux")]
+        window::ds_set_linux_native_inputs_default(crate::ds_frontend_profile::verified_current_134(
+            env.bundle.bundle_identifier(),
+            env.bundle.bundle_version(),
+            env.bins[0].executable_sha256,
+        ));
         Ok(env)
     }
 

@@ -1028,7 +1028,26 @@ fn macro_key_matches(name: &str, k: sdl2::keyboard::Keycode) -> bool {
 /// When set, the right mouse button holds a touch there (aim) and the left
 /// button taps the same spot (fire); the legacy right-button tilt handling
 /// is disabled so the two do not fight. Unset = original behaviour.
-pub(crate) fn ds_native_inputs() -> bool { std::env::var("TOUCHHLE_DS_NATIVE_INPUTS").as_deref() == Ok("1") }
+pub(crate) fn ds_native_inputs() -> bool {
+    let requested = std::env::var("TOUCHHLE_DS_NATIVE_INPUTS");
+    #[cfg(target_os = "linux")]
+    if matches!(&requested, Err(std::env::VarError::NotPresent)) {
+        return DS_LINUX_NATIVE_INPUTS_DEFAULT.load(Relaxed);
+    }
+    requested.as_deref() == Ok("1")
+}
+
+#[cfg(target_os = "linux")]
+static DS_LINUX_NATIVE_INPUTS_DEFAULT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "linux")]
+pub(crate) fn ds_set_linux_native_inputs_default(enabled: bool) {
+    DS_LINUX_NATIVE_INPUTS_DEFAULT.store(enabled, Relaxed);
+    if enabled && std::env::var_os("TOUCHHLE_DS_NATIVE_INPUTS").is_none() {
+        echo!("[DSinput] using native inputs by default for verified Linux 1.3.34");
+    }
+}
 pub(crate) fn ds_native_pointer_enabled() -> bool {
     cfg!(target_os="windows") && ds_native_inputs()
         && std::env::var("TOUCHHLE_DS_SOFTWARE_CURSOR").as_deref() != Ok("0")

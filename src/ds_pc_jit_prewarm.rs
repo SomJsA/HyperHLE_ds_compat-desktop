@@ -3,16 +3,8 @@
 //! translates immutable guest blocks; it does not execute guest code, call HLE,
 //! touch GL/audio, mutate game state, or change the native JIT cache policy.
 mod addresses { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/ds_pc_jit_prewarm_addresses.rs")); }
+use crate::ds_frontend_profile::ORIGINAL_1_3_34_SHA256;
 use std::sync::{OnceLock, atomic::{AtomicBool, Ordering}};
-
-// Exact executable slice used to collect the block addresses. Legacy images
-// can have a compatible player layout and unrelated code at these addresses.
-const ORIGINAL_1_3_34_SHA256: [u8; 32] = [
-    0x47, 0x32, 0xdb, 0x25, 0x74, 0x30, 0x0a, 0x54,
-    0x07, 0xb7, 0x83, 0xc7, 0x2e, 0x0c, 0xaa, 0x60,
-    0x02, 0xe9, 0x61, 0x44, 0x13, 0x79, 0xcb, 0xb8,
-    0x6e, 0xf5, 0x78, 0x0f, 0xa0, 0x6d, 0x36, 0xf0,
-];
 
 pub(crate) fn maybe(env: &mut crate::Environment) {
     static ENABLED: OnceLock<bool> = OnceLock::new();
