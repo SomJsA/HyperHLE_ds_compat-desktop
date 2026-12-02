@@ -8,6 +8,10 @@ on:
         default: all
         type: choice
         options: [all, windows, linux, macos, linux-exit-diagnostic, windows-r6-hosted-acceptance]
+      test_windows_registration:
+        description: Verify real HKCU and shortcut registration in the isolated R6 runner
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -109,8 +113,11 @@ jobs:
 
       - name: Verify Lean payload and exercise the two install paths
         shell: powershell
+        env:
+          TEST_WINDOWS_REGISTRATION: ${{ inputs.test_windows_registration }}
         run: |
-          .\tools\r09-desktop\windows-acceptance\Invoke-HostedR6Acceptance.ps1 -SourceDirectory $env:DS_R6_SOURCE -OutputDirectory (Join-Path $env:RUNNER_TEMP 'ds-r6-hosted')
+          $registerShell = $env:TEST_WINDOWS_REGISTRATION -eq 'true'
+          .\tools\r09-desktop\windows-acceptance\Invoke-HostedR6Acceptance.ps1 -SourceDirectory $env:DS_R6_SOURCE -OutputDirectory (Join-Path $env:RUNNER_TEMP 'ds-r6-hosted') -RegisterShell:$registerShell
 
       - uses: actions/upload-artifact@v4
         if: always()

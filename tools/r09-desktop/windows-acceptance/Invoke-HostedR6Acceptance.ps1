@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$SourceDirectory,
-    [Parameter(Mandatory = $true)][string]$OutputDirectory
+    [Parameter(Mandatory = $true)][string]$OutputDirectory,
+    [switch]$RegisterShell
 )
 
 $ErrorActionPreference = 'Stop'
@@ -33,6 +34,7 @@ $receipt = [ordered]@{
     attempt = $env:GITHUB_RUN_ATTEMPT
     source_tree = '215801feebce3d7a4ab44a5b5a98a27dd5115513'
     official_r51_sha256 = $r51Sha
+    registered_install_requested = $RegisterShell.IsPresent
 }
 
 function EmbeddedSha([Reflection.Assembly]$Assembly, [string]$Name) {
@@ -94,7 +96,8 @@ try {
 
     & (Join-Path $PSScriptRoot 'Invoke-HostedUpgradeAcceptance.ps1') -CandidateInstaller $installer `
         -CandidateSha256 $receipt.installer_sha256 -LauncherSha256 $stage.launcher_sha256 -RuntimeSha256 $stage.runtime_sha256 `
-        -SourceTree $receipt.source_tree -SourceDirectory $source -R51Installer $r51 -OutputDirectory (Join-Path $output 'Acceptance')
+        -SourceTree $receipt.source_tree -SourceDirectory $source -R51Installer $r51 `
+        -OutputDirectory (Join-Path $output 'Acceptance') -RegisterShell:$RegisterShell
     $receipt.status = 'passed'
 } catch {
     $receipt.status = 'failed'

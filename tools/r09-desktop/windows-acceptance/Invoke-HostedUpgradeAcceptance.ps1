@@ -7,7 +7,8 @@ param(
     [Parameter(Mandatory = $true)][ValidatePattern('^[0-9a-fA-F]{40}$')][string]$SourceTree,
     [Parameter(Mandatory = $true)][string]$SourceDirectory,
     [Parameter(Mandatory = $true)][string]$R51Installer,
-    [Parameter(Mandatory = $true)][string]$OutputDirectory
+    [Parameter(Mandatory = $true)][string]$OutputDirectory,
+    [switch]$RegisterShell
 )
 
 $ErrorActionPreference = 'Stop'
@@ -76,8 +77,13 @@ function New-UpgradeIpa([string]$Path) {
 }
 
 function Invoke-SilentInstall([string]$Installer, [string]$Dir, [string]$Resources,
-                              [string]$Log, [string]$Fixture) {
-    $arguments = '--silent --program-root "{0}" --game-data-root "{1}" --no-shortcut --no-register --log "{2}"' -f $Dir, $Resources, $Log
+                              [string]$Log, [string]$Fixture, [switch]$UseRegisteredRoots) {
+    if ($UseRegisteredRoots -and (-not $RegisterShell -or $Fixture)) {
+        throw 'Only a registered EXE-only upgrade can use the HKCU roots.'
+    }
+    $arguments = '--silent --log "{0}"' -f $Log
+    if (-not $UseRegisteredRoots) { $arguments += ' --program-root "{0}" --game-data-root "{1}"' -f $Dir, $Resources }
+    if (-not $RegisterShell) { $arguments += ' --no-shortcut --no-register' }
     if ($Fixture) { $arguments += ' --resource "{0}"' -f $Fixture }
     Invoke-Hidden $Installer $arguments $output
     if (-not (Select-String -LiteralPath $Log -SimpleMatch 'PASS silent install' -Quiet)) {
@@ -97,7 +103,124 @@ function Installed([string]$Program, [string]$GameData) {
         launcher_sha256 = $launcher
         runtime_sha256 = Digest (Join-Path $Program 'Game/touchHLE.exe')
         uninstaller_sha256 = Digest (Join-Path $Program 'DeadSpace-Uninstall.exe')
+        texture_tier = $state.texture_tier
+        desktop_shortcut = $state.desktop_shortcut
+        start_menu_shortcut = $state.start_menu_shortcut
     }
+}
+
+function Find-CleanShellLocations([string]$Profile, [string]$R51, [string]$Candidate) {
+    $product = 'Software\DeadSpaceLegacy\R15'
+    $uninstall = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\DeadSpaceLegacyR15'
+    $locations = @{
+        product = "Registry::HKEY_CURRENT_USER\$product"
+        uninstall = "Registry::HKEY_CURRENT_USER\$uninstall"
+        machine_keys = @("Registry::HKEY_LOCAL_MACHINE\$product", "Registry::HKEY_LOCAL_MACHINE\$uninstall")
+        links = [ordered]@{}
+    }
+    foreach ($folder in 'DesktopDirectory', 'Programs') {
+        $directory = [Environment]::GetFolderPath(
+            [Environment+SpecialFolder]$folder, [Environment+SpecialFolderOption]::DoNotVerify)
+        Assert-LocalPath $directory
+        if (-not $directory.StartsWith($Profile + '\', [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Expected $folder in the isolated runner profile."
+        }
+        $locations.links[$folder] = Join-Path $directory 'DEAD SPACE MOBILE.lnk'
+        if (Test-Path -LiteralPath (Join-Path $directory 'Dead Space Legacy.lnk')) {
+            throw 'An older product shortcut already exists.'
+        }
+    }
+    $local = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+    Assert-LocalPath $local
+    if (-not $local.StartsWith($Profile + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Expected LocalApplicationData in the isolated runner profile.'
+    }
+    $locations.default_roots = @((Join-Path $local 'Programs/DeadSpaceLegacy'), (Join-Path $local 'DeadSpaceLegacy/GameData'))
+    foreach ($exe in $R51, $Candidate) {
+        foreach ($name in 'vandal.marker', 'DeadSpace.ipa') {
+            if (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $exe) $name)) {
+                throw 'An adjacent game resource would invalidate the EXE-only upgrade.'
+            }
+        }
+    }
+    foreach ($path in @($locations.product, $locations.uninstall) + $locations.machine_keys +
+                      @($locations.links.Values) + $locations.default_roots) {
+        if (Test-Path -LiteralPath $path) { throw "Expected a clean hosted runner at $path." }
+    }
+    $locations
+}
+
+function Read-RegisteredShell($Locations, [string]$Program, [string]$GameData, $Installed) {
+    $product = Get-ItemProperty -LiteralPath $Locations.product
+    $uninstall = Get-ItemProperty -LiteralPath $Locations.uninstall
+    $launcher = Join-Path $Program 'DeadSpace Launcher.exe'
+    $uninstaller = Join-Path $Program 'DeadSpace-Uninstall.exe'
+    if ($product.ProgramRoot -ine $Program -or $product.GameDataRoot -ine $GameData -or
+        $product.TextureTier -ne $Installed.texture_tier -or $product.TextureTiers -ne $Installed.texture_tier -or
+        $product.Version -cne $Installed.version -or $uninstall.DisplayVersion -cne $Installed.version -or
+        $uninstall.InstallLocation -ine $Program -or $uninstall.DisplayIcon -ine "$launcher,0" -or
+        $uninstall.UninstallString -ine ('"{0}"' -f $uninstaller) -or $uninstall.NoModify -ne 1 -or $uninstall.NoRepair -ne 1 -or
+        $uninstall.Publisher -cne 'SomJs' -or $uninstall.DisplayName -cne 'DEAD SPACE MOBILE R2' -or
+        -not $Installed.desktop_shortcut -or -not $Installed.start_menu_shortcut) {
+        throw 'Product registration or Programs and Features entry differs from the installed product.'
+    }
+    foreach ($path in $Locations.machine_keys + $Locations.default_roots) {
+        if (Test-Path -LiteralPath $path) { throw "Installation escaped its declared per-user roots at $path." }
+    }
+    $links = [ordered]@{}
+    $shell = New-Object -ComObject WScript.Shell
+    try {
+        foreach ($kind in $Locations.links.Keys) {
+            $path = $Locations.links[$kind]
+            Assert-LocalPath $path
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing $kind shell link." }
+            $link = $shell.CreateShortcut($path)
+            try {
+                $icon, $index = $link.IconLocation -split ',(?=[^,]+$)', 2
+                if ($link.TargetPath -ine $launcher -or $link.WorkingDirectory -ine $Program -or
+                    $link.Arguments -or $icon.Trim() -ine $launcher -or -not $index -or $index.Trim() -ne '0') {
+                    throw "Incorrect $kind shell link."
+                }
+                $links[$kind] = [ordered]@{ path = $path; sha256 = Digest $path; target = $link.TargetPath
+                                           working_directory = $link.WorkingDirectory; icon = $link.IconLocation }
+            } finally {
+                [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($link)
+            }
+        }
+    } finally {
+        [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell)
+    }
+    [ordered]@{
+        product_key = $Locations.product
+        program_root = $product.ProgramRoot
+        game_data_root = $product.GameDataRoot
+        texture_tiers = $product.TextureTiers
+        uninstall_key = $Locations.uninstall
+        display_version = $uninstall.DisplayVersion
+        uninstall_command = $uninstall.UninstallString
+        links = $links
+    }
+}
+
+function LauncherIniState([string]$Path) {
+    $managedKeys = 'ipa', 'resource_profile', 'overlay_enabled', 'hd_text_language',
+                   'advanced_lighting', 'native_inputs', 'native_hud', 'hd_textures'
+    $managed = @{}
+    $settings = @(foreach ($line in [IO.File]::ReadAllLines($Path)) {
+        $separator = $line.IndexOf('=')
+        if ($separator -gt 0 -and $managedKeys -contains $line.Substring(0, $separator).Trim()) {
+            $key = $line.Substring(0, $separator).Trim()
+            if ($managed.ContainsKey($key)) { throw "Duplicate launcher resource setting: $key" }
+            $managed[$key] = $line.Substring($separator + 1)
+        } else {
+            $line
+        }
+    })
+    $selected = [ordered]@{}
+    foreach ($key in $managedKeys) {
+        if ($managed.ContainsKey($key)) { $selected[$key] = $managed[$key] }
+    }
+    [ordered]@{ settings = $settings; resource_selection = $selected }
 }
 
 function Assert-Candidate($Installed) {
@@ -134,6 +257,7 @@ if (-not $documents -or -not $documents.StartsWith($profileDirectory + '\', [Str
 $projectDocuments = Join-Path $documents 'DeadSpaceLegacy'
 Assert-LocalPath $projectDocuments
 if (Test-Path -LiteralPath $projectDocuments) { throw 'Hosted runner Documents already contains project data.' }
+$shellLocations = if ($RegisterShell) { Find-CleanShellLocations $profileDirectory $R51Installer $CandidateInstaller }
 
 $evidence = Join-Path $output 'Evidence'
 $null = New-Item -ItemType Directory -Path $evidence
@@ -151,6 +275,7 @@ $receipt = [ordered]@{
     release_r51_sha256 = 'c55353eddea92a6f3da2a209cdc276da48cfbf49b6e4916b3d32e3638028c0f8'
     game_resource = 'synthetic IPA and marker files generated on this runner'
     protected_saves = 'synthetic files in the three canonical slots'
+    registration_requested = $RegisterShell.IsPresent
     registration_tested = $false
     gameplay_tested = $false
 }
@@ -186,6 +311,7 @@ try {
     $gameData = Join-Path $output 'Upgrade-GameData'
     Invoke-SilentInstall $R51Installer $program $gameData (Join-Path $evidence 'R5.1.log') $fixture
     $receipt.installed_r51 = Installed $program $gameData
+    if ($RegisterShell) { $receipt.registered_r51 = Read-RegisteredShell $shellLocations $program $gameData $receipt.installed_r51 }
 
     $active = Get-Content -LiteralPath (Join-Path $gameData 'active-resource.json') -Encoding UTF8 -Raw | ConvertFrom-Json
     if ($active.schema -ne 1 -or $active.content_id -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*$') {
@@ -198,14 +324,24 @@ try {
     $slotPath = 'touchHLE_sandbox/com.ea.deadspace.bv/Documents/var'
     $documentsSlots = Join-Path $projectDocuments $slotPath
     $portableSlots = Join-Path (Join-Path $program 'UserData') $slotPath
-    $null = New-Item -ItemType Directory -Path $config, $documentsSlots, $portableSlots
+    $null = New-Item -ItemType Directory -Path $documentsSlots, $portableSlots
+    $launcherIni = Join-Path $config 'DeadSpace-Launcher.ini'
     $utf8 = [Text.UTF8Encoding]::new($false)
     $configFiles = [ordered]@{
-        'DeadSpace-Launcher.ini' = "texture_scale=4" + [Environment]::NewLine
         'DeadSpace-Keys.ini' = "# synthetic keys fixture" + [Environment]::NewLine
         'DeadSpace-Gamepad.ini' = "# synthetic gamepad fixture" + [Environment]::NewLine
         'DeadSpace-VisualCompat.ini' = "# synthetic visual fixture" + [Environment]::NewLine
         'overlay-style.json' = '{"fixture":"preserve"}'
+    }
+    if ($RegisterShell) {
+        Assert-LocalPath $launcherIni
+        if (-not (Test-Path -LiteralPath $launcherIni -PathType Leaf)) { throw 'Registered R5.1 did not seed the launcher INI.' }
+        [IO.File]::AppendAllText($launcherIni, "pad_look_sensitivity=137`r`nci_synthetic_setting=preserve`r`n", $utf8)
+        $iniBefore = LauncherIniState $launcherIni
+        $iniBeforeSha = Digest $launcherIni
+    } else {
+        $null = New-Item -ItemType Directory -Path $config
+        $configFiles['DeadSpace-Launcher.ini'] = "texture_scale=4" + [Environment]::NewLine
     }
     foreach ($file in $configFiles.Keys) { [IO.File]::WriteAllText((Join-Path $config $file), $configFiles[$file], $utf8) }
     $saveFiles = 'AchievementsSave.sb', 'Core.sb', 'settings.sb'
@@ -224,11 +360,29 @@ try {
     $before = [ordered]@{ config = Snapshot $config; documents_saves = Snapshot $documentsSlots
                          portable_saves = Snapshot $portableSlots; game_data = Snapshot $gameData }
 
-    Invoke-SilentInstall $CandidateInstaller $program $gameData (Join-Path $evidence 'R6-upgrade.log') ''
+    Invoke-SilentInstall $CandidateInstaller $program $gameData (Join-Path $evidence 'R6-upgrade.log') '' -UseRegisteredRoots:$RegisterShell
     $receipt.installed_r6 = Installed $program $gameData
     Assert-Candidate $receipt.installed_r6
     $after = [ordered]@{ config = Snapshot $config; documents_saves = Snapshot $documentsSlots
                         portable_saves = Snapshot $portableSlots; game_data = Snapshot $gameData }
+    if ($RegisterShell) {
+        $iniAfter = LauncherIniState $launcherIni
+        if (($iniBefore | ConvertTo-Json -Depth 5 -Compress) -cne ($iniAfter | ConvertTo-Json -Depth 5 -Compress) -or
+            $iniAfter.resource_selection.ipa -ine $installedIpa -or
+            $iniAfter.resource_selection.resource_profile -cne $active.profile) {
+            throw 'Registered upgrade changed launcher settings or selected a different resource.'
+        }
+        $receipt.launcher_ini = [ordered]@{ before_sha256 = $iniBeforeSha; after_sha256 = Digest $launcherIni
+                                           settings_and_resource_selection_preserved = $true }
+        $before.config.Remove('DeadSpace-Launcher.ini')
+        $after.config.Remove('DeadSpace-Launcher.ini')
+        $receipt.registered_r6 = Read-RegisteredShell $shellLocations $program $gameData $receipt.installed_r6
+        if ($receipt.registered_r6.display_version -ceq $receipt.registered_r51.display_version) {
+            throw 'The registered upgrade did not update DisplayVersion.'
+        }
+        $receipt.upgrade_roots_from_hkcu = $true
+        $receipt.registration_tested = $true
+    }
     $unchanged = ($before | ConvertTo-Json -Depth 6 -Compress) -ceq ($after | ConvertTo-Json -Depth 6 -Compress)
     if (-not $unchanged -or (Digest $installedIpa) -ne $fixtureSha -or
         (Digest $fixture) -ne $fixtureSha -or (Digest $sentinel) -ne $unknownSha) {
