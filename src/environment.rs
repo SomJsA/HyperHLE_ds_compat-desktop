@@ -1595,7 +1595,10 @@ impl Environment {
     }
 
     pub fn run(mut self) {
-        let trace_exit=crate::ds_exit_trace::configured();
+        #[cfg(target_os = "linux")]
+        let trace_exit = crate::ds_exit_trace::enabled_for(&self);
+        #[cfg(not(target_os = "linux"))]
+        let trace_exit = crate::ds_exit_trace::configured();
         crate::ds_font_roles::prime(&mut self);
         crate::ds_frontend_trace::prime(&mut self);
         crate::ds_game_clock::prime(&mut self);

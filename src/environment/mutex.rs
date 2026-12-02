@@ -134,6 +134,13 @@ impl Environment {
     /// Prevent cooperative mutex starvation during the native close
     /// callbacks. No callback is bypassed and no mutex ownership is forged.
     pub(crate) fn begin_pc_exit_mutex_handoff(&mut self) {
+        #[cfg(target_os = "linux")]
+        {
+            self.mutex_state.exit_trace = crate::ds_exit_trace::enabled_for(self);
+            if self.mutex_state.exit_trace {
+                echo!("[DSexit] mutex_handoff=false");
+            }
+        }
         if !cfg!(target_os = "windows")
             || !crate::ds_exit_trace::supports_bundle(self.bundle.bundle_identifier())
         {
