@@ -7,7 +7,7 @@ on:
         description: Candidate platform
         default: all
         type: choice
-        options: [all, windows, linux, macos]
+        options: [all, windows, linux, macos, linux-exit-diagnostic]
 
 permissions:
   contents: read
@@ -39,6 +39,7 @@ jobs:
               {"package": name, "runner": runner, "target": rust_target}
               for name, runner, rust_target in platforms
               if selected == "all" or name.startswith(selected + "-")
+              or (selected == "linux-exit-diagnostic" and name == "linux-x86_64")
           ]
           assert include, selected
           print("include=" + json.dumps(include))
@@ -125,6 +126,7 @@ jobs:
         shell: bash
         env:
           PACKAGE_TARGET: ${{ matrix.package }}
+          EXIT_DIAGNOSTIC: ${{ inputs.platform == 'linux-exit-diagnostic' }}
         run: |
           runtime="target/$RUST_TARGET/release/touchHLE"
           extra=()
@@ -132,11 +134,14 @@ jobs:
             runtime="$runtime.exe"
             extra+=(--launcher "target/r09-launcher/DeadSpace Launcher.exe")
           fi
+          if [ "$EXIT_DIAGNOSTIC" = "true" ]; then
+            extra+=(--exit-diagnostic)
+          fi
           python tools/r09-desktop/package.py "$PACKAGE_TARGET" --runtime "$runtime" --output target/r09-candidate "${extra[@]}"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: r0.9-rc1-${{ matrix.package }}
+          name: ${{ inputs.platform == 'linux-exit-diagnostic' && 'r0.9-linux-x86_64-exit-diagnostic' || format('r0.9-rc1-{0}', matrix.package) }}
           path: target/r09-candidate/*
           if-no-files-found: error
-          retention-days: 14
+          retention-days: ${{ inputs.platform == 'linux-exit-diagnostic' && 3 || 14 }}
