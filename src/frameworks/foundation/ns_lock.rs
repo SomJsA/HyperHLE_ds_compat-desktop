@@ -127,7 +127,11 @@ pub const CLASSES: ClassExports = objc_classes! {
     if !env.mutex_state.mutex_is_locked(host_object.mutex_id) {
         echo!("*** -[NSRecursiveLock unlock]: lock (<NSRecursiveLock: {:?}> '{:?}') unlocked when not locked", this, host_object.name);
     }
-    if let Err(e) = env.unlock_mutex(host_object.mutex_id) {
+    #[cfg(target_os = "linux")]
+    let result = env.unlock_ns_recursive_mutex(host_object.mutex_id);
+    #[cfg(not(target_os = "linux"))]
+    let result = env.unlock_mutex(host_object.mutex_id);
+    if let Err(e) = result {
         log_dbg!(
             "*** -[NSRecursiveLock unlock]: unlock_mutex returned error {} for lock {:?}, ignoring",
             e, this
