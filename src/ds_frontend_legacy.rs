@@ -287,8 +287,11 @@ pub(crate) fn tick(env: &mut Environment) {
             guest_mode.or_else(|| buttons.iter().position(|button| button.id == "BTN_STORY"))
                 .or_else(|| buttons.iter().position(|button| mode_value(&button.id).is_some()))
         } else {
-            buttons.iter().position(|button| button.selector() || matches!(button.id.as_str(),
-                "BTN_PLAY" | "BTN_NO" | "BTN_CONTINUE"))
+            // The new-game difficulty menu opens with Normal selected, even
+            // when the widget list starts with Easy.
+            buttons.iter().position(|button| button.id == "BTN_NORMAL")
+                .or_else(|| buttons.iter().position(|button| button.selector() || matches!(button.id.as_str(),
+                    "BTN_PLAY" | "BTN_NO" | "BTN_CONTINUE")))
         }.unwrap_or(0)
     };
     if focus.owner == Some(owner) && focus.card_page == card_page {
