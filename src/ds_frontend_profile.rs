@@ -27,6 +27,22 @@ pub(crate) fn verified_current_134(
         && executable_sha256 == Some(ORIGINAL_1_3_34_SHA256)
 }
 
+pub(crate) fn supports_loading_input(env: &Environment) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        verified_current_134(
+            env.bundle.bundle_identifier(),
+            env.bundle.bundle_version(),
+            env.bins.first().and_then(|binary| binary.executable_sha256),
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = env;
+        cfg!(target_os = "windows")
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Binary {
     Current134,
