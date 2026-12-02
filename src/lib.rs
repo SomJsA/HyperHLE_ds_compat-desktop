@@ -41,7 +41,7 @@ mod ds_frontend_profile;
 mod ds_station_profile;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod ds_legacy_input_profile;
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod ds_registration;
 mod ds_font_roles;
 mod ds_frontend_trace;
