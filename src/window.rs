@@ -1032,7 +1032,7 @@ pub(crate) fn ds_native_inputs() -> bool {
     let requested = std::env::var("TOUCHHLE_DS_NATIVE_INPUTS");
     #[cfg(target_os = "linux")]
     if matches!(&requested, Err(std::env::VarError::NotPresent)) {
-        return DS_LINUX_NATIVE_INPUTS_DEFAULT.load(Relaxed);
+        return DS_LINUX_NATIVE_INPUTS_DEFAULT.load(std::sync::atomic::Ordering::Relaxed);
     }
     requested.as_deref() == Ok("1")
 }
@@ -1043,7 +1043,7 @@ static DS_LINUX_NATIVE_INPUTS_DEFAULT: std::sync::atomic::AtomicBool =
 
 #[cfg(target_os = "linux")]
 pub(crate) fn ds_set_linux_native_inputs_default(enabled: bool) {
-    DS_LINUX_NATIVE_INPUTS_DEFAULT.store(enabled, Relaxed);
+    DS_LINUX_NATIVE_INPUTS_DEFAULT.store(enabled, std::sync::atomic::Ordering::Relaxed);
     if enabled && std::env::var_os("TOUCHHLE_DS_NATIVE_INPUTS").is_none() {
         echo!("[DSinput] using native inputs by default for verified Linux 1.3.34");
     }
