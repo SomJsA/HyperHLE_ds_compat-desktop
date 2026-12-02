@@ -2267,6 +2267,10 @@ impl Window {
             log!("Warning: poll_for_events called off main stack, skipping");
             return;
         }
+        #[cfg(target_os = "linux")]
+        if !self.enable_event_polling {
+            return;
+        }
         if self.backgrounded && self.event_queue.is_empty() && self.high_priority_event.is_none() {
             self.wait_until_foreground();
             return;
@@ -3146,7 +3150,15 @@ impl Window {
                     if std::mem::replace(&mut handled_quit, true) {
                         continue;
                     }
-                    if !self.ds_confirm_quit() { continue; }
+                    if !self.ds_confirm_quit() {
+                        continue;
+                    }
+                    if cfg!(target_os = "linux") {
+                        // Native UIKit exit callbacks can poll again during shutdown.
+                        self.enable_event_polling = false;
+                        self.event_queue.push_back(Event::Quit);
+                        return;
+                    }
                     Event::Quit
                 },
                 E::MouseButtonDown {
