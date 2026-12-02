@@ -540,7 +540,7 @@ impl Environment {
         )
         .map_err(|e| format!("Could not load executable: {e}"))?;
 
-        #[cfg(all(windows, target_arch = "x86_64"))]
+        #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
         crate::ds_registration::suppress_startup_question(&bundle, &executable, &mut mem);
 
         if legacy_deadspace {
