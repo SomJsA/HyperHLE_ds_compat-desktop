@@ -59,6 +59,8 @@ jobs:
       CARGO_BUILD_JOBS: "2"
       CMAKE_BUILD_PARALLEL_LEVEL: "2"
       CARGO_PROFILE_RELEASE_DEBUG: "1"
+      R6_SOURCE_COMMIT: "f4f4c42b90a5c3697189c1aecff392d8cf3e2444"
+      R6_SOURCE_TREE: "f4a8a4d53d06f3a32d01656e29ba143c9ef89ed5"
     steps:
       - uses: actions/checkout@v4
         env:
@@ -76,17 +78,15 @@ jobs:
             throw 'A GitHub-hosted Windows x64 runner is required.'
           }
           $source = Join-Path $env:RUNNER_TEMP 'ds-r6-hosted-source'
-          $patch = Join-Path $PWD.Path 'tools/r09-desktop/windows-acceptance/51abfb55-LauncherShell.patch'
-          if ((Get-FileHash -LiteralPath $patch -Algorithm SHA256).Hash -ne 'ff1e86d06494d6b63fb7080b7a574db08e3f97a537d74b5ddfd7727efc562706') {
-            throw 'Frozen launcher patch SHA-256 mismatch.'
-          }
-          git -c core.autocrlf=true worktree add --detach $source 146c69fed9540d3bcef462d3395cde37f793fc93
+          git -c core.autocrlf=true worktree add --detach $source $env:R6_SOURCE_COMMIT
           if ($LASTEXITCODE -ne 0) { throw 'Frozen R6 source checkout failed.' }
-          git -C $source -c core.autocrlf=true apply --index $patch
-          if ($LASTEXITCODE -ne 0) { throw 'Frozen launcher patch did not apply.' }
+          $commit = git -C $source rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $commit -cne $env:R6_SOURCE_COMMIT) {
+            throw 'R6 checkout is at the wrong commit.'
+          }
           $tree = git -C $source write-tree
-          if ($LASTEXITCODE -ne 0 -or $tree -ne '215801feebce3d7a4ab44a5b5a98a27dd5115513') {
-            throw 'R6 source did not reproduce the frozen combined tree.'
+          if ($LASTEXITCODE -ne 0 -or $tree -cne $env:R6_SOURCE_TREE) {
+            throw 'R6 checkout did not match the pinned source tree.'
           }
           "DS_R6_SOURCE=$source" >> $env:GITHUB_ENV
 

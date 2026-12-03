@@ -21,7 +21,7 @@ if (-not $source.StartsWith($runnerTemp + '\', [StringComparison]::OrdinalIgnore
     throw 'Use an isolated source tree and a new test directory under RUNNER_TEMP.'
 }
 
-$leaf = 'R6-WinX86-Hosted-Acceptance'
+$leaf = 'R6-WinX86-Hosted-f4f4c42b'
 $r51Sha = 'c55353eddea92a6f3da2a209cdc276da48cfbf49b6e4916b3d32e3638028c0f8'
 $evidence = Join-Path $output 'Evidence'
 $null = New-Item -ItemType Directory -Path $evidence
@@ -32,7 +32,8 @@ $receipt = [ordered]@{
     github_source_commit = $env:GITHUB_SHA
     run_id = $env:GITHUB_RUN_ID
     attempt = $env:GITHUB_RUN_ATTEMPT
-    source_tree = '215801feebce3d7a4ab44a5b5a98a27dd5115513'
+    r6_source_commit = $env:R6_SOURCE_COMMIT
+    source_tree = $env:R6_SOURCE_TREE
     official_r51_sha256 = $r51Sha
     registered_install_requested = $RegisterShell.IsPresent
 }
@@ -69,6 +70,13 @@ try {
         --native $native --pdb $pdb --output $program --evidence $evidence
     if ($LASTEXITCODE -ne 0) { throw 'Lean program staging failed.' }
     $stage = Get-Content -LiteralPath (Join-Path $evidence 'STAGE-VERIFIED.json') -Raw | ConvertFrom-Json
+    if ($stage.native_implementation_commit -cne $receipt.r6_source_commit -or $stage.source_tree -cne $receipt.source_tree) {
+        throw 'Staging provenance does not match the pinned R6 checkout.'
+    }
+    $receipt.runtime_implementation_commit = $stage.native_implementation_commit
+    $receipt.launcher_implementation_commit = $stage.launcher_implementation_commit
+    $receipt.installer_implementation_commit = $stage.installer_implementation_commit
+    $receipt.diagnostic_map_implementation_commit = $stage.diagnostic_map_implementation_commit
 
     $installerDirectory = Join-Path $output 'Installer'
     & (Join-Path $source 'tools/pc-installer/Build-Installer.ps1') -ProgramDirectory $program `
@@ -96,7 +104,8 @@ try {
 
     & (Join-Path $PSScriptRoot 'Invoke-HostedUpgradeAcceptance.ps1') -CandidateInstaller $installer `
         -CandidateSha256 $receipt.installer_sha256 -LauncherSha256 $stage.launcher_sha256 -RuntimeSha256 $stage.runtime_sha256 `
-        -SourceTree $receipt.source_tree -SourceDirectory $source -R51Installer $r51 `
+        -SourceCommit $receipt.r6_source_commit -SourceTree $receipt.source_tree `
+        -SourceDirectory $source -R51Installer $r51 `
         -OutputDirectory (Join-Path $output 'Acceptance') -RegisterShell:$RegisterShell
     $receipt.status = 'passed'
 } catch {

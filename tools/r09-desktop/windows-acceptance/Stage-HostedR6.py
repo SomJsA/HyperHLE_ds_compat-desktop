@@ -10,12 +10,11 @@ import sys
 from uuid import UUID
 import zipfile
 
-BASE = "146c69fed9540d3bcef462d3395cde37f793fc93"
-NATIVE_EQUIVALENT = "fb1abba0436bc19453354480f50a8cc21ee9bfa6"
+NATIVE = "f4f4c42b90a5c3697189c1aecff392d8cf3e2444"
 LAUNCHER = "51abfb55339fdc1561463b6dc92a1e8df48bb838"
-TREE = "215801feebce3d7a4ab44a5b5a98a27dd5115513"
+TREE = "f4a8a4d53d06f3a32d01656e29ba143c9ef89ed5"
 MAP_SHA = "d7e34034e8f19e29b552319145959999387a19d949b06a5272bc2a7fa28f47dc"
-STAGE_LABEL = "R6-WinX86-Hosted-51abfb55"
+STAGE_LABEL = "R6-WinX86-Hosted-f4f4c42b"
 PUBLIC_ASSETS = {
     "Assets/launcher/DeadSpace-Poster.png": "b204e995f16c2743ddb44dd49b86e3676999cea4b0540b678e2ebf2ce6468e7f",
     "Assets/launcher/input-prompts/License-Kenney.txt": "b99a8006957f596f604628d6f2c782a5533a07e557786f0729373660ef17ec2a",
@@ -289,13 +288,14 @@ def main():
     args = parser.parse_args()
     repo, output = args.repo.resolve(), args.output.resolve()
     args.evidence.mkdir(exist_ok=True)
-    require(subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip() == BASE,
-            "Unexpected R6 build base")
+    require(subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip() == NATIVE,
+            "Unexpected frozen R6 build commit")
     require(subprocess.check_output(["git", "write-tree"], cwd=repo, text=True).strip() == TREE,
             "Native and launcher source tree does not match frozen R6")
     subprocess.run(["git", "-c", "core.autocrlf=true", "diff", "--quiet"], cwd=repo, check=True)
     metadata = Path(__file__).resolve().with_name("r6-diagnostic-map.json")
     require(digest(metadata) == MAP_SHA, "Diagnostic map differs from approved metadata")
+    map_source = json.loads(metadata.read_text(encoding="utf-8"))["implementation_commit"]
     pe_debug_info(args.launcher)
     identity = pe_debug_info(args.native, codeview=True)
     require(identity == read_pdb_identity(args.pdb), "Runtime PE CodeView GUID/age and native PDB differ")
@@ -308,7 +308,7 @@ def main():
                     "--source", str(seed), "--launcher", str(args.launcher.resolve()),
                     "--native", str(args.native.resolve()), "--pdb", str(args.pdb.resolve()),
                     "--diagnostic-map", str(metadata), "--repo", str(repo), "--output", str(output),
-                    "--implementation-commit", LAUNCHER, "--release-label", STAGE_LABEL,
+                    "--implementation-commit", NATIVE, "--release-label", STAGE_LABEL,
                     "--report", str(args.evidence / "stage-parameters.json")], check=True)
 
     defaults = output / DEFAULTS
@@ -316,8 +316,8 @@ def main():
     info_path = output / "Game/build-info.json"
     manifest_path = output / "Game/manifest.json"
     stamp = {
-        "native_implementation_commit": BASE, "native_code_commit": BASE,
-        "native_build_head": BASE, "native_equivalent_frozen_source": NATIVE_EQUIVALENT,
+        "native_implementation_commit": NATIVE, "native_code_commit": NATIVE,
+        "native_build_head": NATIVE, "diagnostic_map_implementation_commit": map_source,
         "launcher_implementation_commit": LAUNCHER, "installer_implementation_commit": LAUNCHER,
         "source_tree": TREE, "native_binary_reused": False,
         "native_pdb_sha256": digest(args.pdb), "native_pdb_guid": str(UUID(bytes_le=identity[0])),

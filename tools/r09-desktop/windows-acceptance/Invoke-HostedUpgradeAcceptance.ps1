@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory = $true)][ValidatePattern('^[0-9a-fA-F]{64}$')][string]$CandidateSha256,
     [Parameter(Mandatory = $true)][ValidatePattern('^[0-9a-fA-F]{64}$')][string]$LauncherSha256,
     [Parameter(Mandatory = $true)][ValidatePattern('^[0-9a-fA-F]{64}$')][string]$RuntimeSha256,
+    [Parameter(Mandatory = $true)][ValidatePattern('^[0-9a-fA-F]{40}$')][string]$SourceCommit,
     [Parameter(Mandatory = $true)][ValidatePattern('^[0-9a-fA-F]{40}$')][string]$SourceTree,
     [Parameter(Mandatory = $true)][string]$SourceDirectory,
     [Parameter(Mandatory = $true)][string]$R51Installer,
@@ -270,6 +271,7 @@ $receipt = [ordered]@{
     runner = $env:RUNNER_ENVIRONMENT
     windows = $os.Caption
     windows_build = $os.BuildNumber
+    candidate_source_commit = $SourceCommit
     candidate_source_tree = $SourceTree
     candidate_installer_sha256 = $CandidateSha256
     release_r51_sha256 = 'c55353eddea92a6f3da2a209cdc276da48cfbf49b6e4916b3d32e3638028c0f8'
