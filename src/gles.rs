@@ -162,10 +162,9 @@ pub fn create_gles1_ctx(env: &mut Environment) -> Box<dyn GLESContext> {
 ///    desktop OpenGL 3.3 Core. This shares its implementation with the ES
 ///    3.0 fallback ([`GLES3OnGL3Context`]), giving us a single source of
 ///    truth for ES 2.0 / ES 3.0 emulation, full shader support, and proper
-///    GLSL ES → desktop GLSL translation via
-///    [`gles2_glsl::translate_glsl_es_to_120`]. This is the preferred
-///    fallback on x86 Linux/macOS desktops where Mesa lacks a native ES 2.0
-///    surface.
+///    GLSL ES translation for the desktop driver's shader dialect. This is
+///    the preferred fallback when a Linux or macOS host lacks a native ES 2.0
+///    context.
 /// 3. [`GLES1OnGL2Context`] — legacy fallback that piggy-backs on a desktop
 ///    OpenGL 2.1 compatibility profile context. Only used on the rare host
 ///    that has GL 2.1 compat but no GL 3.3 Core (e.g. very old macOS

@@ -931,15 +931,10 @@ impl GLES for GLES3OnGL3<'_> {
         string: *const *const GLchar,
         length: *const GLint,
     ) {
-        // The guest app ships GLSL ES (either 1.00 or 3.00) source; the
-        // host driver is a desktop GL 3.3 Core context that only accepts
-        // GLSL 1.20–3.30. Translate before forwarding.
-        //
-        // We pick the version per-source-string by sniffing the leading
-        // `#version` directive: `#version 300 es` triggers the GLSL 3.30
-        // Core translator, anything else (including no directive) uses the
-        // GLSL 1.20 translator that the ES 2.0 path established.
-        use super::gles2_glsl::{translate_glsl_es_300_to_330, translate_glsl_es_to_120};
+        // Translate ES shaders before submitting them to the desktop driver.
+        use super::gles2_glsl::{
+            translate_glsl_es_100_to_330, translate_glsl_es_300_to_330, translate_glsl_es_to_120,
+        };
         use std::ffi::CString;
 
         let n = count.max(0) as usize;
@@ -971,6 +966,12 @@ impl GLES for GLES3OnGL3<'_> {
             .unwrap_or(false);
         let translated = if is_es3 {
             translate_glsl_es_300_to_330(&joined)
+        } else if cfg!(target_os = "macos") {
+            // Apple's core driver rejects GLSL 1.20. The shader stage determines
+            // how ES 1.00 varyings and fixed fragment outputs are declared.
+            let mut shader_type = 0;
+            gl33::GetShaderiv(shader, gl33::SHADER_TYPE, &mut shader_type);
+            translate_glsl_es_100_to_330(&joined, shader_type == gl33::FRAGMENT_SHADER as GLint)
         } else {
             translate_glsl_es_to_120(&joined)
         };
