@@ -4,10 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       platform:
-        description: Candidate platform
+        description: Candidate platform (macos-x86_64 is experimental)
         default: all
         type: choice
-        options: [all, windows, windows-arm64, linux, macos, linux-exit-diagnostic]
+        options: [all, windows, windows-arm64, linux, macos, macos-x86_64, linux-exit-diagnostic]
 
 permissions:
   contents: read
@@ -38,8 +38,11 @@ jobs:
           include = [
               {"package": name, "runner": runner, "target": rust_target}
               for name, runner, rust_target in platforms
-              if selected == "all" or name == selected or name.startswith(selected + "-")
-              or (selected == "linux-exit-diagnostic" and name == "linux-x86_64")
+              if (name != "macos-x86_64" or selected == name)
+              and (
+                  selected == "all" or name == selected or name.startswith(selected + "-")
+                  or (selected == "linux-exit-diagnostic" and name == "linux-x86_64")
+              )
           ]
           assert include, selected
           print("include=" + json.dumps(include))
