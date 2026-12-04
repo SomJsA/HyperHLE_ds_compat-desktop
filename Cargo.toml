@@ -11,6 +11,7 @@ authors = ["touchHLE project contributors"]
 
 [package]
 name = "touchHLE"
+default-run = "touchHLE"
 version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
@@ -23,6 +24,10 @@ crate-type = ["cdylib", "rlib"]
 [[bin]]
 name = "touchHLE"
 path = "src/bin.rs"
+
+[[bin]]
+name = "r09-launcher"
+path = "tools/r09-desktop/launcher_main.rs"
 
 [features]
 default = ["static"]

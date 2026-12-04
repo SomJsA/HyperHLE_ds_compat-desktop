@@ -469,7 +469,7 @@ namespace DeadSpaceUi
         private static string LanguageFile()
         {
             return System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "DeadSpaceLegacy", "ui-language.txt");
+                DeadSpaceUi.ProductIdentity.DirectoryName, "ui-language.txt");
         }
         private static Dictionary<string, string> Reverse(Dictionary<string, string> source)
         {

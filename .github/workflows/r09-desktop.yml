@@ -111,10 +111,17 @@ jobs:
 
       - name: Build the release runtime
         shell: bash
+        env:
+          PACKAGE_TARGET: ${{ matrix.package }}
+          EXIT_DIAGNOSTIC: ${{ inputs.platform == 'linux-exit-diagnostic' }}
         run: |
           rustup target add "$RUST_TARGET"
           rustc -vV
-          cargo build --locked --release --bin touchHLE --target "$RUST_TARGET"
+          bins=(--bin touchHLE)
+          if [[ "$EXIT_DIAGNOSTIC" != true && ( "$PACKAGE_TARGET" == linux-* || "$PACKAGE_TARGET" == macos-arm64 ) ]]; then
+            bins+=(--bin r09-launcher)
+          fi
+          cargo build --locked --release "${bins[@]}" --target "$RUST_TARGET"
 
       - name: Build and check Windows launcher
         if: runner.os == 'Windows'
@@ -139,8 +146,23 @@ jobs:
           fi
           if [ "$EXIT_DIAGNOSTIC" = "true" ]; then
             extra+=(--exit-diagnostic)
+          elif [[ "$PACKAGE_TARGET" == linux-* || "$PACKAGE_TARGET" == macos-arm64 ]]; then
+            extra+=(--desktop-launcher "target/$RUST_TARGET/release/r09-launcher")
+          elif [ "$PACKAGE_TARGET" = "windows-arm64" ]; then
+            extra+=(--windows-installer-payload target/r09-program-payload)
           fi
           python tools/r09-desktop/package.py "$PACKAGE_TARGET" --runtime "$runtime" --output target/r09-candidate "${extra[@]}"
+
+      - name: Build the Windows ARM64 setup
+        if: matrix.package == 'windows-arm64'
+        shell: pwsh
+        run: |
+          .\tools\pc-installer\Build-Installer.ps1 -ProgramDirectory target/r09-program-payload -OutputDirectory target/r09-setup -WindowsArm64Candidate
+          $setup = Get-Item -LiteralPath 'target/r09-setup/DeadSpaceMobile-R0.9-Windows-ARM64-Setup.exe'
+          Copy-Item -LiteralPath $setup.FullName -Destination target/r09-candidate
+          $sha = (Get-FileHash -LiteralPath $setup.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$sha  $($setup.Name)" | Set-Content -LiteralPath "target/r09-candidate/$($setup.Name).sha256" -Encoding ascii
+          Copy-Item -LiteralPath 'target/r09-setup/embedded-check.txt' -Destination 'target/r09-candidate/installer-embedded-check.txt'
 
       - uses: actions/upload-artifact@v4
         with:
