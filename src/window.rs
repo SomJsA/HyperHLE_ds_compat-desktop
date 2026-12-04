@@ -2758,7 +2758,7 @@ impl Window {
         if ui_capture || self.ds_capture_suspended || self.ds_gamepad_cursor_mode || !ds_native_hud_enabled() {
             self.pad_weapons.clear();
         } else if let Some(command)=self.pad_weapons.tick(ds_weapon_ms()) {ds_queue_hud(command);}
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let mut handled_quit = false;
         while self.enable_event_polling {
             use sdl2::event::Event as E;
@@ -3144,17 +3144,18 @@ impl Window {
                     continue;
                 }
                 E::Quit { .. } => {
-                    // The X11 close path can enqueue paired quit events.
-                    // A cancelled request must not open a second prompt.
-                    #[cfg(target_os = "linux")]
+                    // A native window-close request can enqueue paired quit
+                    // events. Keep one prompt for the current event batch.
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     if std::mem::replace(&mut handled_quit, true) {
                         continue;
                     }
                     if !self.ds_confirm_quit() {
                         continue;
                     }
-                    if cfg!(target_os = "linux") {
-                        // Native UIKit exit callbacks can poll again during shutdown.
+                    if cfg!(any(target_os = "linux", target_os = "macos")) {
+                        // Stop host polling before native UIKit shutdown callbacks
+                        // can reenter it. Keep the normal guest exit event.
                         self.enable_event_polling = false;
                         self.event_queue.push_back(Event::Quit);
                         return;
