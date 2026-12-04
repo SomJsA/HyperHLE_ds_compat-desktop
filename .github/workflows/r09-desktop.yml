@@ -98,6 +98,13 @@ jobs:
           if (!$llvm) { throw 'The ARM64 build requires clang.exe for ring.' }
           $llvm | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
 
+      - name: Keep Windows ARM64 build paths short
+        if: matrix.package == 'windows-arm64'
+        shell: pwsh
+        run: |
+          $target = (Join-Path $env:RUNNER_TEMP 'r09').Replace('\', '/')
+          "CARGO_TARGET_DIR=$target" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Prepare Boost 1.81 headers
         shell: bash
         env:
@@ -138,7 +145,8 @@ jobs:
           PACKAGE_TARGET: ${{ matrix.package }}
           EXIT_DIAGNOSTIC: ${{ inputs.platform == 'linux-exit-diagnostic' }}
         run: |
-          runtime="target/$RUST_TARGET/release/touchHLE"
+          build_output="${CARGO_TARGET_DIR:-target}/$RUST_TARGET/release"
+          runtime="$build_output/touchHLE"
           extra=()
           if [ "$RUNNER_OS" = "Windows" ]; then
             runtime="$runtime.exe"
@@ -147,7 +155,7 @@ jobs:
           if [ "$EXIT_DIAGNOSTIC" = "true" ]; then
             extra+=(--exit-diagnostic)
           elif [[ "$PACKAGE_TARGET" == linux-* || "$PACKAGE_TARGET" == macos-arm64 ]]; then
-            extra+=(--desktop-launcher "target/$RUST_TARGET/release/r09-launcher")
+            extra+=(--desktop-launcher "$build_output/r09-launcher")
           elif [ "$PACKAGE_TARGET" = "windows-arm64" ]; then
             extra+=(--windows-installer-payload target/r09-program-payload)
           fi
