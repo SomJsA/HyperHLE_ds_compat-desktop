@@ -170,9 +170,32 @@ pub fn create_gles1_ctx(env: &mut Environment) -> Box<dyn GLESContext> {
 ///    that has GL 2.1 compat but no GL 3.3 Core (e.g. very old macOS
 ///    installations); kept around for backwards compatibility.
 pub fn create_gles2_ctx(env: &mut Environment) -> Box<dyn GLESContext> {
-    env.on_parent_stack_in_coroutine(|window, _options| {
+    // Dead Space's ES 2.0 renderer uses client-side vertex and index arrays.
+    // Apple exposes desktop OpenGL, whose Core profile rejects those arrays.
+    let prefer_gl2_compat = env.options.gles2_compat
+        || (cfg!(target_os = "macos")
+            && !env.is_app_picker
+            && env.bundle.bundle_identifier() == "com.ea.deadspace.bv");
+    env.on_parent_stack_in_coroutine(move |window, _options| {
         assert!(window.on_main_stack());
         log!("Creating an OpenGL ES 2.0 context:");
+
+        let preferred_compat_error = if prefer_gl2_compat {
+            log!("Trying: {} (ES 2.0 client arrays)", GLES1OnGL2Context::description());
+            match GLES1OnGL2Context::new(window) {
+                Ok(ctx) => {
+                    log!("=> Success!");
+                    let boxed: Box<dyn GLESContext> = Box::new(ctx);
+                    return boxed;
+                }
+                Err(err) => {
+                    log!("=> Failed: {}.", err);
+                    Some(err)
+                }
+            }
+        } else {
+            None
+        };
 
         log!("Trying: {}", GLES2NativeContext::description());
         match GLES2NativeContext::new(window) {
@@ -201,6 +224,9 @@ pub fn create_gles2_ctx(env: &mut Environment) -> Box<dyn GLESContext> {
             }
         }
 
+        if let Some(err) = preferred_compat_error {
+            panic!("Couldn't create an OpenGL ES 2.0 context: {}", err);
+        }
         log!(
             "Trying: {} (legacy GL 2.1 fallback for OpenGL ES 2.0)",
             GLES1OnGL2Context::description()
