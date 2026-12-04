@@ -47,6 +47,10 @@ use crate::window::{GLContext, GLVersion, Window};
 use std::collections::{HashMap, HashSet};
 use std::ffi::CStr;
 
+fn is_cube_face(target: GLenum) -> bool {
+    (gl21::TEXTURE_CUBE_MAP_POSITIVE_X..=gl21::TEXTURE_CUBE_MAP_NEGATIVE_Z).contains(&target)
+}
+
 // Count every actual backend readback, including internal texture conversion.
 // Same calls/arguments/return path; no new GL reads. One scope per call.
 unsafe fn ds_observed_read_pixels(x:GLint,y:GLint,width:GLsizei,height:GLsizei,
@@ -6746,11 +6750,19 @@ impl GLES for GLES1OnGL2<'_> {
         }
     }
     unsafe fn GetTexParameteriv(&mut self, target: GLenum, pname: GLenum, params: *mut GLint) {
+        if target == gl21::TEXTURE_CUBE_MAP {
+            gl21::GetTexParameteriv(target, pname, params);
+            return;
+        }
         assert!(target == gl21::TEXTURE_2D);
         TEX_PARAMS.assert_known_param(pname);
         gl21::GetTexParameteriv(target, pname, params);
     }
     unsafe fn GetTexParameterfv(&mut self, target: GLenum, pname: GLenum, params: *mut GLfloat) {
+        if target == gl21::TEXTURE_CUBE_MAP {
+            gl21::GetTexParameterfv(target, pname, params);
+            return;
+        }
         assert!(target == gl21::TEXTURE_2D);
         TEX_PARAMS.assert_known_param(pname);
         gl21::GetTexParameterfv(target, pname, params);
@@ -8039,10 +8051,14 @@ impl GLES for GLES1OnGL2<'_> {
         gl21::IsTexture(texture)
     }
     unsafe fn BindTexture(&mut self, target: GLenum, texture: GLuint) {
-        assert!(target == gl21::TEXTURE_2D);
+        assert!(matches!(target, gl21::TEXTURE_2D | gl21::TEXTURE_CUBE_MAP));
         gl21::BindTexture(target, texture)
     }
     unsafe fn TexParameteri(&mut self, target: GLenum, pname: GLenum, param: GLint) {
+        if target == gl21::TEXTURE_CUBE_MAP {
+            gl21::TexParameteri(target, pname, param);
+            return;
+        }
         assert!(target == gl21::TEXTURE_2D);
         if UNSUPPORTED_TEX_PARAMS.contains(pname) {
             log_dbg!(
@@ -8056,6 +8072,10 @@ impl GLES for GLES1OnGL2<'_> {
         gl21::TexParameteri(target, pname, param);
     }
     unsafe fn TexParameterf(&mut self, target: GLenum, pname: GLenum, param: GLfloat) {
+        if target == gl21::TEXTURE_CUBE_MAP {
+            gl21::TexParameterf(target, pname, param);
+            return;
+        }
         assert!(target == gl21::TEXTURE_2D);
         TEX_PARAMS.assert_known_param(pname);
         gl21::TexParameterf(target, pname, param);
@@ -8070,6 +8090,10 @@ impl GLES for GLES1OnGL2<'_> {
         )
     }
     unsafe fn TexParameteriv(&mut self, target: GLenum, pname: GLenum, params: *const GLint) {
+        if target == gl21::TEXTURE_CUBE_MAP {
+            gl21::TexParameteriv(target, pname, params);
+            return;
+        }
         assert!(target == gl21::TEXTURE_2D);
         if pname == gles11::TEXTURE_CROP_RECT_OES {
             let values = [
@@ -8085,6 +8109,10 @@ impl GLES for GLES1OnGL2<'_> {
         gl21::TexParameteriv(target, pname, params);
     }
     unsafe fn TexParameterfv(&mut self, target: GLenum, pname: GLenum, params: *const GLfloat) {
+        if target == gl21::TEXTURE_CUBE_MAP {
+            gl21::TexParameterfv(target, pname, params);
+            return;
+        }
         assert!(target == gl21::TEXTURE_2D);
         if pname == gles11::TEXTURE_CROP_RECT_OES {
             let values = [
@@ -8130,6 +8158,10 @@ impl GLES for GLES1OnGL2<'_> {
         type_: GLenum,
         pixels: *const GLvoid,
     ) {
+        if is_cube_face(target) {
+            gl21::TexImage2D(target, level, internalformat, width, height, border, format, type_, pixels);
+            return;
+        }
         assert!(target == gl21::TEXTURE_2D);
         assert!(level >= 0);
         assert!(
@@ -8230,6 +8262,10 @@ impl GLES for GLES1OnGL2<'_> {
         type_: GLenum,
         pixels: *const GLvoid,
     ) {
+        if is_cube_face(target) {
+            gl21::TexSubImage2D(target, level, xoffset, yoffset, width, height, format, type_, pixels);
+            return;
+        }
         assert!(target == gl21::TEXTURE_2D);
         assert!(level >= 0);
         assert!(
@@ -8359,7 +8395,7 @@ impl GLES for GLES1OnGL2<'_> {
         image_size: GLsizei,
         data: *const GLvoid,
     ) {
-        assert!(target == gl21::TEXTURE_2D);
+        assert!(target == gl21::TEXTURE_2D || is_cube_face(target));
         assert!(level >= 0);
         // PVRTC sub-image updates are very rare (Apple's OpenGL ES 1.1
         // surface rejects them too), but if we ever see one we
@@ -8418,6 +8454,10 @@ impl GLES for GLES1OnGL2<'_> {
         height: GLsizei,
         border: GLint,
     ) {
+        if is_cube_face(target) {
+            gl21::CopyTexImage2D(target, level, internalformat, x, y, width, height, border);
+            return;
+        }
         assert!(target == gl21::TEXTURE_2D);
         assert!(level >= 0);
         assert!(
@@ -8441,6 +8481,10 @@ impl GLES for GLES1OnGL2<'_> {
         width: GLsizei,
         height: GLsizei,
     ) {
+        if is_cube_face(target) {
+            gl21::CopyTexSubImage2D(target, level, xoffset, yoffset, x, y, width, height);
+            return;
+        }
         assert!(target == gl21::TEXTURE_2D);
         assert!(level >= 0);
         gl21::CopyTexSubImage2D(target, level, xoffset, yoffset, x, y, width, height)
