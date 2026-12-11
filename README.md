@@ -1,12 +1,12 @@
 # HyperHLE_ds_compat-desktop
 
-Dead Space Mobile 的私有桌面开发仓。Windows、Linux 和 macOS 共用源码与构建矩阵。
+Dead Space Mobile 的桌面兼容层源码，Windows、Linux 和 macOS 共用开发与构建矩阵。
 
-0.9 私有测试覆盖 WinARM、Linux x86_64／ARM64、macOS Apple Silicon。Intel Mac 留作按需构建的私有实验。Windows x86_64 继续从 [PC 发布页](https://github.com/SomJsA/HyperHLE_ds_compat-pc/releases) 获取。
+**R7公开测试版**提供 Linux x86_64 和 macOS Apple Silicon 下载。Linux 的 DEB 安装、菜单和进关在 Debian 虚拟机验证，软件渲染实测宽屏第一章。macOS 在 M1 实测智能分辨率、原味横屏和第一章。Linux 真机 GPU／Wayland 和 Mac Retina 2× 尚待测试。桌面包需要自备原版 1.3.34 IPA 或兼容的 `vandal.marker`。 [R7 下载和测试说明](https://github.com/SomJsA/DeadSpaceMobile-Restored/releases/tag/20261211-r7-desktop-beta1)
 
-这些平台的适配输入为原版 1.3.34 IPA，以及内含同版 IPA 和高清纹理的 `vandal.marker`。各平台最新的实测和待验项见 [桌面构建与适配范围](tools/r09-desktop/README.md)。 PC R6 逐版适配旧 IPA 与存档，反馈入口在 [Community](https://github.com/SomJsA/DeadSpaceMobile-Restored)。
+The **R7 Public Beta** is available for Linux x86_64 and Apple Silicon macOS. The Linux DEB install, menus, and chapter entry were tested in a Debian VM, with widescreen Chapter 1 tested under software rendering. An M1 Mac was used to test Smart Resolution, original landscape mode, and Chapter 1. Native Linux GPU and Wayland testing and Mac Retina 2× testing are pending. Bring your own original 1.3.34 IPA or a compatible `vandal.marker`. [R7 downloads and test notes](https://github.com/SomJsA/DeadSpaceMobile-Restored/releases/tag/20261211-r7-desktop-beta1)
 
-This private repository maintains shared desktop source and builds. The 0.9 draft covers Windows ARM64, Linux x86_64 and ARM64, and macOS Apple Silicon. Intel Mac builds are available on demand as private experiments. See the [desktop documentation](tools/r09-desktop/README.md) for input and test status.
+[五平台入口与问题反馈 / All platforms and issue reports](https://github.com/SomJsA/DeadSpaceMobile-Restored) · [历史 0.9 桌面文档 / Historical 0.9 desktop documentation](tools/r09-desktop/README.md)
 
 # HyperHLE
 
