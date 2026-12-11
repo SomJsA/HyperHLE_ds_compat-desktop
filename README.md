@@ -4,7 +4,7 @@ Dead Space Mobile 的私有桌面开发仓。Windows、Linux 和 macOS 共用源
 
 0.9 私有测试覆盖 WinARM、Linux x86_64／ARM64、macOS Apple Silicon。Intel Mac 留作按需构建的私有实验。Windows x86_64 继续从 [PC 发布页](https://github.com/SomJsA/HyperHLE_ds_compat-pc/releases) 获取。
 
-这些平台的适配输入为原版 1.3.34 IPA，以及内含同版 IPA 和高清纹理的 `vandal.marker`。各平台最新的实测和待验项见 [桌面构建与适配范围](tools/r09-desktop/README.md)。 PC R6 逐版适配旧 IPA 与存档，反馈入口在 [Community](https://github.com/SomJsA/DeadSpaceMobile-Community)。
+这些平台的适配输入为原版 1.3.34 IPA，以及内含同版 IPA 和高清纹理的 `vandal.marker`。各平台最新的实测和待验项见 [桌面构建与适配范围](tools/r09-desktop/README.md)。 PC R6 逐版适配旧 IPA 与存档，反馈入口在 [Community](https://github.com/SomJsA/DeadSpaceMobile-Restored)。
 
 This private repository maintains shared desktop source and builds. The 0.9 draft covers Windows ARM64, Linux x86_64 and ARM64, and macOS Apple Silicon. Intel Mac builds are available on demand as private experiments. See the [desktop documentation](tools/r09-desktop/README.md) for input and test status.
 
