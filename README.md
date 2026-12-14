@@ -1,12 +1,21 @@
-# HyperHLE_ds_compat-desktop
+# DeadSpaceMobile-Restored · Linux & macOS
 
-Dead Space Mobile 的桌面兼容层源码，Windows、Linux 和 macOS 共用开发与构建矩阵。
+[下载安装包 / Downloads](https://github.com/SomJsA/DeadSpaceMobile-Restored/releases) · [如何获得 `vandal.marker` / Game data guide](如何获得vandal.marker.md) · [报告问题 / Report an issue](https://github.com/SomJsA/DeadSpaceMobile-Restored/issues/new/choose)
 
-**R7公开测试版**提供 Linux x86_64 和 macOS Apple Silicon 下载。Linux 的 DEB 安装、菜单和进关在 Debian 虚拟机验证，软件渲染实测宽屏第一章。macOS 在 M1 实测智能分辨率、原味横屏和第一章。Linux 真机 GPU／Wayland 和 Mac Retina 2× 尚待测试。桌面包需要自备原版 1.3.34 IPA 或兼容的 `vandal.marker`。 [R7 下载和测试说明](https://github.com/SomJsA/DeadSpaceMobile-Restored/releases/tag/20261211-r7-desktop-beta1)
+Linux 和 macOS 安装包不含游戏数据。请从[主项目 Releases](https://github.com/SomJsA/DeadSpaceMobile-Restored/releases) 下载对应平台版本。首次打开启动器时，导入原版 **iPhone 1.3.34 IPA** 或 [`vandal.marker`](如何获得vandal.marker.md)。升级前请备份存档。
 
-The **R7 Public Beta** is available for Linux x86_64 and Apple Silicon macOS. The Linux DEB install, menus, and chapter entry were tested in a Debian VM, with widescreen Chapter 1 tested under software rendering. An M1 Mac was used to test Smart Resolution, original landscape mode, and Chapter 1. Native Linux GPU and Wayland testing and Mac Retina 2× testing are pending. Bring your own original 1.3.34 IPA or a compatible `vandal.marker`. [R7 downloads and test notes](https://github.com/SomJsA/DeadSpaceMobile-Restored/releases/tag/20261211-r7-desktop-beta1)
+Linux and macOS packages require separate game data. Download your build from the [project releases](https://github.com/SomJsA/DeadSpaceMobile-Restored/releases). On first launch, import the original **iPhone 1.3.34 IPA** or [`vandal.marker`](如何获得vandal.marker.md). Back up your saves before updating.
 
-[五平台入口与问题反馈 / All platforms and issue reports](https://github.com/SomJsA/DeadSpaceMobile-Restored) · [历史 0.9 桌面文档 / Historical 0.9 desktop documentation](tools/r09-desktop/README.md)
+| 平台 / Platform | 安装包 / Package |
+| --- | --- |
+| Linux x86_64 | DEB 或便携 tar.gz / DEB or portable tar.gz |
+| macOS Apple Silicon | ZIP · 临时签名，未经公证 / Ad hoc signed, not notarized |
+
+[资源镜像与 SHA-256 / Mirrors and checksums](https://github.com/SomJsA/DeadSpaceMobile-Restored/blob/main/%E5%A6%82%E4%BD%95%E8%8E%B7%E5%BE%97vandal.marker.md) · [Windows x64](https://github.com/SomJsA/HyperHLE_ds_compat-pc/releases) · [历史 0.9 桌面文档 / Historical desktop documentation](tools/r09-desktop/README.md)
+
+本仓库保留多平台桌面源码和早期构建。R8 在 M1 Mac 和 Linux 虚拟显示环境下测试，实体高刷新率显示器的测试有限。
+
+This repository contains shared desktop source and earlier builds. R8 was tested on an M1 Mac and a Linux virtual display. Testing on physical high-refresh displays was limited.
 
 # HyperHLE
 
