@@ -2,6 +2,8 @@
 
 **[下载资源包并核对 SHA-256 / Download the archive and verify SHA-256](https://github.com/SomJsA/DeadSpaceMobile-Restored/blob/main/%E5%A6%82%E4%BD%95%E8%8E%B7%E5%BE%97vandal.marker.md)**
 
+[Google Drive · `vandal.marker`](https://drive.google.com/file/d/1Y3J_khnFwWAmIHUsF7dzpf3s2xiwsU7V/view?usp=sharing)
+
 这是包含原版 iPhone 1.3.34 游戏和可选高清纹理的 ZIP 资源包。网盘、提取码、文件大小与校验值统一在上方主指南维护。
 
 This ZIP archive contains the original iPhone 1.3.34 game and optional HD textures. The main guide above lists the mirrors, access codes, file sizes and checksums.

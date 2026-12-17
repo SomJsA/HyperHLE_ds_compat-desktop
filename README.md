@@ -14,7 +14,7 @@ Linux and macOS packages require separate game data. Download your build from th
 | Linux x86_64 | DEB 或便携 tar.gz / DEB or portable tar.gz |
 | macOS Apple Silicon | ZIP · 临时签名，未经公证 / Ad hoc signed, not notarized |
 
-[资源镜像与 SHA-256 / Mirrors and checksums](https://github.com/SomJsA/DeadSpaceMobile-Restored/blob/main/%E5%A6%82%E4%BD%95%E8%8E%B7%E5%BE%97vandal.marker.md) · [Windows x64](https://github.com/SomJsA/HyperHLE_ds_compat-pc/releases) · [历史 0.9 桌面文档 / Historical desktop documentation](tools/r09-desktop/README.md)
+[Google Drive · `vandal.marker`](https://drive.google.com/file/d/1Y3J_khnFwWAmIHUsF7dzpf3s2xiwsU7V/view?usp=sharing) · [资源镜像与 SHA-256 / Mirrors and checksums](https://github.com/SomJsA/DeadSpaceMobile-Restored/blob/main/%E5%A6%82%E4%BD%95%E8%8E%B7%E5%BE%97vandal.marker.md) · [Windows x64](https://github.com/SomJsA/HyperHLE_ds_compat-pc/releases) · [历史 0.9 桌面文档 / Historical desktop documentation](tools/r09-desktop/README.md)
 
 本仓库保留多平台桌面源码和早期构建。R8 在 M1 Mac 和 Linux 虚拟显示环境下测试，实体高刷新率显示器的测试有限。
 
