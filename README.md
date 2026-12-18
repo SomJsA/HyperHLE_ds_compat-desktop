@@ -1,13 +1,13 @@
 # DeadSpaceMobile-Restored · Linux & macOS
 
-[下载安装包 / Downloads](https://github.com/SomJsA/DeadSpaceMobile-Restored/releases) · [如何获得 `vandal.marker` / Game data guide](如何获得vandal.marker.md) · [报告问题 / Report an issue](https://github.com/SomJsA/DeadSpaceMobile-Restored/issues/new/choose)
+[下载安装包 / Downloads](https://github.com/SomJsA/HyperHLE_ds_compat-desktop/releases/latest) · [如何获得 `vandal.marker` / Game data guide](如何获得vandal.marker.md) · [报告问题 / Report an issue](https://github.com/SomJsA/DeadSpaceMobile-Restored/issues/new/choose)
 
 本项目使用 AI 辅助开发，部分可选高清纹理也使用了 AI 放大。[了解详情](#ai-use)  
 I use AI to help develop this project and upscale some textures in the optional HD packs. [How I use AI](#ai-use)
 
-Linux 和 macOS 安装包不含游戏数据。请从[主项目 Releases](https://github.com/SomJsA/DeadSpaceMobile-Restored/releases) 下载对应平台版本。首次打开启动器时，导入原版 **iPhone 1.3.34 IPA** 或 [`vandal.marker`](如何获得vandal.marker.md)。升级前请备份存档。
+Linux 和 macOS 安装包不含游戏数据。请从[本仓库的最新正式版](https://github.com/SomJsA/HyperHLE_ds_compat-desktop/releases/latest) 下载对应平台的安装包。首次打开启动器时，导入原版 **iPhone 1.3.34 IPA** 或 [`vandal.marker`](如何获得vandal.marker.md)。升级前请备份存档。
 
-Linux and macOS packages require separate game data. Download your build from the [project releases](https://github.com/SomJsA/DeadSpaceMobile-Restored/releases). On first launch, import the original **iPhone 1.3.34 IPA** or [`vandal.marker`](如何获得vandal.marker.md). Back up your saves before updating.
+Linux and macOS packages require separate game data. Download your build from [the latest release in this repository](https://github.com/SomJsA/HyperHLE_ds_compat-desktop/releases/latest). On first launch, import the original **iPhone 1.3.34 IPA** or [`vandal.marker`](如何获得vandal.marker.md). Back up your saves before updating.
 
 | 平台 / Platform | 安装包 / Package |
 | --- | --- |
@@ -16,9 +16,9 @@ Linux and macOS packages require separate game data. Download your build from th
 
 [Google Drive · `vandal.marker`](https://drive.google.com/file/d/1Y3J_khnFwWAmIHUsF7dzpf3s2xiwsU7V/view?usp=sharing) · [资源镜像与 SHA-256 / Mirrors and checksums](https://github.com/SomJsA/DeadSpaceMobile-Restored/blob/main/%E5%A6%82%E4%BD%95%E8%8E%B7%E5%BE%97vandal.marker.md) · [Windows x64](https://github.com/SomJsA/HyperHLE_ds_compat-pc/releases) · [历史 0.9 桌面文档 / Historical desktop documentation](tools/r09-desktop/README.md)
 
-本仓库保留多平台桌面源码和早期构建。R8 在 M1 Mac 和 Linux 虚拟显示环境下测试，实体高刷新率显示器的测试有限。
+本仓库提供 Linux 和 macOS 的安装包与共用源码。公开源码快照可能晚于安装包更新。R8 在 M1 Mac 和 Linux 虚拟显示环境下测试，实体高刷新率显示器的测试有限。
 
-This repository contains shared desktop source and earlier builds. R8 was tested on an M1 Mac and a Linux virtual display. Testing on physical high-refresh displays was limited.
+Linux and macOS share this repository for downloads and source code. Public source snapshots may lag behind the installers. R8 was tested on an M1 Mac and a Linux virtual display. Testing on physical high-refresh displays was limited.
 
 # HyperHLE
 

@@ -16,4 +16,4 @@ Download the Linux or macOS build from the main project. On first launch, import
 
 For original textures, import the original iPhone 1.3.34 IPA directly. The R6 compatibility table for older IPAs in the main guide applies only to Windows.
 
-[下载程序 / Get the app](https://github.com/SomJsA/DeadSpaceMobile-Restored/releases) · [返回 / Back](README.md)
+[下载程序 / Get the app](https://github.com/SomJsA/HyperHLE_ds_compat-desktop/releases/latest) · [返回 / Back](README.md)
