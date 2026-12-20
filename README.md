@@ -1,13 +1,13 @@
 # DeadSpaceMobile-Restored · Linux & macOS
 
-[下载安装包 / Downloads](https://github.com/SomJsA/HyperHLE_ds_compat-desktop/releases/latest) · [如何获得 `vandal.marker` / Game data guide](如何获得vandal.marker.md) · [报告问题 / Report an issue](https://github.com/SomJsA/DeadSpaceMobile-Restored/issues/new/choose)
+[Linux 下载 / Linux downloads](https://github.com/SomJsA/HyperHLE_ds_compat-desktop/releases/latest) · [macOS 下载 / macOS downloads](https://github.com/SomJsA/HyperHLE_ds_compat-desktop/releases/tag/20261217-r8.5-desktop) · [如何获得 `vandal.marker` / Game data guide](如何获得vandal.marker.md) · [报告问题 / Report an issue](https://github.com/SomJsA/DeadSpaceMobile-Restored/issues/new/choose)
 
 本项目使用 AI 辅助开发，部分可选高清纹理也使用了 AI 放大。[了解详情](#ai-use)  
 I use AI to help develop this project and upscale some textures in the optional HD packs. [How I use AI](#ai-use)
 
-Linux 和 macOS 安装包不含游戏数据。请从[本仓库的最新正式版](https://github.com/SomJsA/HyperHLE_ds_compat-desktop/releases/latest) 下载对应平台的安装包。首次打开启动器时，导入原版 **iPhone 1.3.34 IPA** 或 [`vandal.marker`](如何获得vandal.marker.md)。升级前请备份存档。
+Linux 和 macOS 安装包不含游戏数据。请从上方链接下载对应平台的安装包。首次打开启动器时，导入原版 **iPhone 1.3.34 IPA** 或 [`vandal.marker`](如何获得vandal.marker.md)。升级前请备份存档。
 
-Linux and macOS packages require separate game data. Download your build from [the latest release in this repository](https://github.com/SomJsA/HyperHLE_ds_compat-desktop/releases/latest). On first launch, import the original **iPhone 1.3.34 IPA** or [`vandal.marker`](如何获得vandal.marker.md). Back up your saves before updating.
+Linux and macOS packages require separate game data. Download your build from the platform links above. On first launch, import the original **iPhone 1.3.34 IPA** or [`vandal.marker`](如何获得vandal.marker.md). Back up your saves before updating.
 
 | 平台 / Platform | 安装包 / Package |
 | --- | --- |
