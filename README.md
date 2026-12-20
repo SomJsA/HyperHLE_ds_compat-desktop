@@ -1,6 +1,6 @@
 # DeadSpaceMobile-Restored · Linux & macOS
 
-[Linux 下载 / Linux downloads](https://github.com/SomJsA/HyperHLE_ds_compat-desktop/releases/latest) · [macOS 下载 / macOS downloads](https://github.com/SomJsA/HyperHLE_ds_compat-desktop/releases/tag/20261217-r8.5-desktop) · [如何获得 `vandal.marker` / Game data guide](如何获得vandal.marker.md) · [报告问题 / Report an issue](https://github.com/SomJsA/DeadSpaceMobile-Restored/issues/new/choose)
+[Linux 下载 / Linux downloads](https://github.com/SomJsA/HyperHLE_ds_compat-desktop/releases/latest) · [macOS 下载 / macOS downloads](https://github.com/SomJsA/HyperHLE_ds_compat-desktop/releases/latest) · [如何获得 `vandal.marker` / Game data guide](如何获得vandal.marker.md) · [报告问题 / Report an issue](https://github.com/SomJsA/DeadSpaceMobile-Restored/issues/new/choose)
 
 本项目使用 AI 辅助开发，部分可选高清纹理也使用了 AI 放大。[了解详情](#ai-use)  
 I use AI to help develop this project and upscale some textures in the optional HD packs. [How I use AI](#ai-use)
