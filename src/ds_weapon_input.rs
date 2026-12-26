@@ -35,6 +35,12 @@ pub struct PadWeapons {
 impl PadWeapons {
     pub const fn new()->Self {Self{held:[false;4],latest:None,long_sent:false}}
     pub fn clear(&mut self) {*self=Self::new();}
+    // Cancel the pending long press without rearming a held D-pad direction.
+    pub fn cancel_hold(&mut self, direction: usize) {
+        if self.latest.is_some_and(|(key, _)| key == direction) {
+            self.latest = None;
+        }
+    }
     pub fn update(&mut self,direction:usize,down:bool,now:u64)->Option<HudCommand> {
         let held=self.held.get_mut(direction)?;
         if *held==down {return None;}
@@ -105,5 +111,24 @@ mod tests {
         assert_eq!(pop(&mut queue,&mut cd,119),None);
         assert_eq!(pop(&mut queue,&mut cd,120),Some(HudCommand::Weapon4));
         assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn consumed_jump_cannot_become_a_weapon_or_cancel_a_newer_direction() {
+        let mut keys = PadWeapons::new();
+        assert_eq!(keys.update(0, true, 0), Some(HudCommand::Weapon1));
+        keys.cancel_hold(0);
+        assert_eq!(keys.update(0, true, 40), None);
+        assert_eq!(keys.tick(1000), None);
+        assert_eq!(keys.update(0, false, 1200), None);
+        assert_eq!(keys.update(0, true, 1300), Some(HudCommand::Weapon1));
+        assert_eq!(keys.update(1, true, 1310), Some(HudCommand::Weapon2));
+        keys.cancel_hold(0);
+        assert_eq!(keys.tick(2000), Some(HudCommand::Weapon5));
+        keys.clear();
+        assert_eq!(keys.update(0, true, 2100), Some(HudCommand::Weapon1));
+        assert_eq!(keys.tick(2700), Some(HudCommand::Weapon5));
+        assert_eq!(HudCommand::AimUp.weapon_index(), Some(0));
+        assert_eq!(HudCommand::from_key("1"), Some(HudCommand::Weapon1));
     }
 }

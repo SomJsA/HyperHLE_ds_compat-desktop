@@ -35,6 +35,9 @@ mod ds_savestate;
 mod ds_texid;
 mod ds_texture_mips;
 mod ds_chapter_overlay;
+mod ds_loading_mask;
+mod ds_native_dialogue;
+mod ds_chapter_paging;
 mod ds_overlay_profile;
 mod ds_frontend_controller;
 mod ds_frontend_profile;
@@ -48,11 +51,15 @@ mod ds_frontend_trace;
 mod ds_game_clock;
 mod ds_shader_opening_fog;
 mod ds_shader_projection;
+mod ds_aspect_policy;
+mod ds_arbitrary_aspect;
+mod ds_desktop_display;
 mod ds_qte_geometry;
 mod ds_pointer;
 mod ds_subtitle_overlay;
 mod ds_objective_overlay;
 mod ds_host_overlay;
+mod ds_offline_station;
 mod ds_overlay_language;
 mod ds_text_presentation;
 mod ds_caption_layout;
@@ -63,6 +70,8 @@ mod ds_tutorial_prompts;
 mod ds_qte_overlay;
 mod ds_perf;
 mod ds_perf_control;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod ds_frame_dump;
 mod ds_msaa;
 mod ds_monitor;
 mod dyld;
@@ -75,6 +84,10 @@ mod ds_scene_diagnostics;
 mod ds_draw_env;
 mod ds_gl_profile;
 mod ds_guest_skin_probe;
+#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64")))]
+mod ds_native_call;
+#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64")))]
+mod ds_skin_math;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod ds_pc_skin_math;
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -509,8 +522,6 @@ pub fn main<T: Iterator<Item = String>>(mut args: T) -> Result<(), String> {
                 ),
                 ("TOUCHHLE_DS_TEX_UPLOAD_FINISH", "1"),
                 ("TOUCHHLE_DS_SCREEN_SCALE", "2"),
-                ("TOUCHHLE_DS_CG_GLYPH_SCALE", "0.68"),
-                ("TOUCHHLE_DS_CG_GLYPH_DY", "0"),
                 ("TOUCHHLE_DS_ALPHA_AS_WHITE", "0"),
             ] {
                 if std::env::var_os(name).is_none() {

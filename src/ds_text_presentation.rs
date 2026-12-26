@@ -75,6 +75,20 @@ fn draw_header(image:&mut Raster,fonts:&ChapterFonts,chapter:usize,size:f32,top:
         }
     }
 }
+// The English bank and a fallback translation can resolve to the same title.
+// Compare after overrides, without hiding a genuinely different secondary line.
+fn distinct_subtitle(primary: &str, secondary: &str) -> bool {
+    let mut left = primary.split_whitespace();
+    let mut right = secondary.split_whitespace().peekable();
+    if right.peek().is_none() { return false; }
+    for word in right {
+        if !left.next().is_some_and(|text| text.eq_ignore_ascii_case(word)) {
+            return true;
+        }
+    }
+    left.next().is_some()
+}
+
 pub(crate) fn chapter(chapter:usize, chinese:&str,english:&str,all_cn:&[&str],all_en:&[&str],width:u32,max_height:u32)->Raster {
     let fonts=chapter_fonts();
     let pad=(width as f32*0.018).max(2.);let available=width as f32-pad*2.;
@@ -82,14 +96,18 @@ pub(crate) fn chapter(chapter:usize, chinese:&str,english:&str,all_cn:&[&str],al
     // have independent fonts and sizes; the viewport height is the other bound.
     let label=(max_height as f32*0.189).max(16.);
     let gap=max_height as f32*0.035;
-    let title_room=(max_height as f32-pad*2.-label-gap*2.).max(2.);
-    let cn=fit_all(&fonts.chinese,all_cn,available,title_room*0.57);
-    let en=fit_all(&fonts.english,all_en,available,title_room*0.43);
-    let height=(pad*2.+label+gap*2.+cn+en).ceil() as u32;
+    let bilingual = distinct_subtitle(chinese, english);
+    let gaps = if bilingual { gap * 2. } else { gap };
+    let room = (max_height as f32 - pad * 2. - label - gaps).max(2.);
+    let cn = fit_all(&fonts.chinese, all_cn, available, room * if bilingual { 0.57 } else { 1.0 });
+    let en = if bilingual { fit_all(&fonts.english, all_en, available, room * 0.43) } else { 0. };
+    let height=(pad*2.+label+gaps+cn+en).ceil() as u32;
     let mut image=Raster{width,height,pixels:vec![0;width as usize*height as usize*4],first_center:pad+label+gap+cn*0.5};
     draw_header(&mut image,fonts,chapter,label,pad);
     draw_line(&mut image,&fonts.chinese,chinese,cn,pad+label+gap,true);
-    draw_line(&mut image,&fonts.english,english,en,pad+label+gap*2.+cn,true);
+    if bilingual {
+        draw_line(&mut image,&fonts.english,english,en,pad+label+gap*2.+cn,true);
+    }
     image
 }
 
@@ -144,6 +162,18 @@ mod tests {
     #[test] fn removes_only_signal_markers() {
         assert_eq!(clean_interference("注意（干扰）RIG编号（保持）"),("注意 ▒▒ RIG编号（保持）".into(),true));
         assert_eq!(clean_interference("正常对白"),("正常对白".into(),false));
+    }
+    #[test]
+    fn identical_english_titles_render_like_one_line() {
+        let name = "Honorable Intentions";
+        let titles = [name];
+        assert!(!distinct_subtitle(name, "  HONORABLE\nIntentions  "));
+        assert!(distinct_subtitle("当初善意", name));
+        assert!(distinct_subtitle(name, "Honorable"));
+        let single = chapter(1, name, "", &titles, &titles, 440, 200);
+        let doubled = chapter(1, name, name, &titles, &titles, 440, 200);
+        assert_eq!(single.height, doubled.height);
+        assert_eq!(single.pixels, doubled.pixels);
     }
     #[test] fn every_title_fits_and_only_one_character_is_red() {
         let overlay:serde_json::Value=serde_json::from_str(include_str!("ds_overlay_texts.json")).unwrap();

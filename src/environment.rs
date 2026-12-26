@@ -10,6 +10,7 @@
 
 pub mod app_picker;
 mod ds_carrie_patch;
+pub(crate) mod ds_stall;
 mod mutex;
 mod nullable_box;
 
@@ -262,6 +263,15 @@ impl Environment {
     ) -> Result<Environment, String> {
         let startup_time = Instant::now();
         let launched_bundle_id = bundle.bundle_identifier().to_owned();
+        options.desktop_r7 = cfg!(any(target_os = "linux", target_os = "macos"))
+            && launched_bundle_id == "com.ea.deadspace.bv"
+            && bundle.bundle_version() == "1.3.34"
+            && std::env::var("TOUCHHLE_DS_DESKTOP_DISPLAY").is_ok_and(|mode| {
+                crate::ds_desktop_display::mode(&mode) != crate::ds_desktop_display::Mode::Original
+            });
+        if options.desktop_r7 && options.initial_orientation == window::DeviceOrientation::Portrait {
+            options.initial_orientation = window::DeviceOrientation::LandscapeRight;
+        }
 
         // These older editions use the guest touch frontend. Gameplay input
         // and HUD shortcuts depend on the ARM slice loaded below.
@@ -491,7 +501,7 @@ impl Environment {
                 None
             };
             let window_title = if bundle.bundle_identifier() == "com.ea.deadspace.bv" {
-                "DeadSpace IOS移植".to_string()
+                "DeadSpaceMobile-Restored".to_string()
             } else {
                 format!(
                     "{} (touchHLE {}{}{})",
@@ -513,6 +523,10 @@ impl Environment {
             )))
         };
 
+        if let Some(canvas) = window.as_deref().and_then(window::Window::desktop_canvas) {
+            options.host_screen_size = Some(canvas.points);
+            options.scale_hack = canvas.scale;
+        }
         let mut mem = mem::Mem::new();
 
         let is_spore = bundle.bundle_identifier().starts_with("com.ea.spore");
@@ -930,12 +944,21 @@ impl Environment {
         }
 
         env.cpu.branch(entry_point_addr);
-        #[cfg(target_os = "linux")]
-        window::ds_set_linux_native_inputs_default(crate::ds_frontend_profile::verified_current_134(
-            env.bundle.bundle_identifier(),
-            env.bundle.bundle_version(),
-            env.bins[0].executable_sha256,
-        ));
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let bundle_id = env.bundle.bundle_identifier();
+            let version = env.bundle.bundle_version();
+            let verified = crate::ds_frontend_profile::verified_current_134(
+                bundle_id,
+                version,
+                env.bins[0].executable_sha256,
+            );
+            window::ds_set_desktop_native_inputs_default(verified);
+            if window::ds_input_trace_enabled() {
+                echo!("[DSinputReport] bundle={bundle_id} version={version} verified1334={verified} {}",
+                    window::ds_desktop_input_summary());
+            }
+        }
         Ok(env)
     }
 
@@ -1604,7 +1627,13 @@ impl Environment {
         crate::ds_game_clock::prime(&mut self);
         crate::ds_shader_opening_fog::prime(&mut self);
         crate::ds_shader_projection::prime(&mut self);
+        crate::ds_arbitrary_aspect::prime(&mut self);
+        crate::ds_loading_mask::prime(&mut self);
+        crate::ds_native_dialogue::prime(&mut self);
+        crate::fs::ds_chapter_layout::prime(&mut self);
         crate::ds_guest_skin_probe::prime(&mut self);
+        #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64")))]
+        crate::ds_skin_math::prime(&mut self);
         crate::frameworks::opengles::ds_test_assist::prime(&mut self);
         #[cfg(all(windows, target_arch = "x86_64"))]
         crate::ds_pc_skin_shadow::prime(&mut self);
@@ -1875,12 +1904,21 @@ impl Environment {
                 || crate::ds_pc_keyframe_cache::handle_breakpoint(self))
         { return; }
 
+        #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64")))]
+        if matches!(error, cpu::CpuError::Breakpoint) && crate::ds_skin_math::handle_breakpoint(self) {
+            return;
+        }
+
         if matches!(error, cpu::CpuError::Breakpoint)
             && (crate::ds_font_roles::handle_breakpoint(self)
                 || crate::ds_qte_geometry::handle_breakpoint(self)
                 || crate::ds_game_clock::handle_breakpoint(self)
                 || crate::ds_shader_projection::handle_breakpoint(self)
+                || crate::ds_arbitrary_aspect::handle_breakpoint(self)
                 || crate::ds_frontend_trace::handle_breakpoint(self)
+                || crate::ds_loading_mask::handle_breakpoint(self)
+                || crate::ds_native_dialogue::handle_breakpoint(self)
+                || crate::ds_chapter_paging::handle_breakpoint(self)
                 || crate::ds_chapter_overlay::handle_breakpoint(self)
                 || crate::ds_objective_overlay::handle_breakpoint(self)
                 || crate::ds_guest_skin_probe::handle_breakpoint(self)
@@ -2541,7 +2579,7 @@ impl Environment {
                                 host_sem.value
                             );
                             host_sem.value -= 1;
-                            host_sem.waiting.remove(&self.current_thread);
+                            host_sem.waiting.remove(&thread_id);
                             self.threads[thread_id].blocked_by = ThreadBlock::NotBlocked;
                             return thread_id;
                         }

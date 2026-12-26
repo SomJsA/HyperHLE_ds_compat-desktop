@@ -14,6 +14,7 @@ mod modal;
 pub(super) mod legacy;
 
 pub(super) fn modal_active()->bool {modal::active()}
+pub(super) fn store_context() -> bool { modal::store_context() }
 pub(super) fn is_pause()->bool {modal::is_pause()}
 pub(super) fn pause_resume_selected()->bool {modal::pause_resume_selected()}
 pub(super) fn modal_verified(env:&Environment)->bool {modal::verified(env)}
@@ -146,6 +147,21 @@ struct Button {
     rect: [f32; 4],
 }
 impl Button {
+    // Visual feedback only. The game still gets the original button center
+    // for activation and the physical mouse keeps its real pointer position.
+    fn cursor_point(&self, page: u32, show_icon: bool) -> Point {
+        let [x, _, w, h] = self.rect;
+        if show_icon && page == 5
+            && matches!(self.id.as_str(), "BTN_PLAY" | "BTN_OPTIONS" | "BTN_EXTRAS" | "BTN_INFO")
+            && h > 0.0 && w >= 2.0 * h
+        {
+            // The square at the leading edge contains the icon. Keep the
+            // pointer's opaque backing away from the first letter.
+            Point::new(x + 0.4 * h, self.center().y)
+        } else {
+            self.center()
+        }
+    }
     fn center(&self) -> Point {
         Point::new(
             self.rect[0] + self.rect[2] / 2.0,
@@ -183,12 +199,34 @@ struct NamedWidget {
     active: bool,
 }
 
+// The desktop pointer and focus overlay use 480x320, even when the guest
+// has a wider layout. Project absolute guest bounds once, before clipping.
+#[derive(Clone, Copy, Debug)]
+struct FrontendCanvas {
+    width: f32,
+    height: f32,
+}
+
+impl FrontendCanvas {
+    fn from_screen(a: u32, b: u32) -> Self {
+        Self { width: a.max(b) as f32, height: a.min(b) as f32 }
+    }
+
+    fn project(self, [x, y, w, h]: [f32; 4]) -> [f32; 4] {
+        let sx = 480.0 / self.width;
+        let sy = 320.0 / self.height;
+        [x * sx, y * sy, w * sx, h * sy]
+    }
+}
+
 #[derive(Clone, Debug)]
 struct CardWindow {
+    canvas: Option<FrontendCanvas>,
     kind: CardKind,
     window: u32,
     page: u32,
     page_count: u32,
+    columns: usize,
     cards: Vec<Button>,
 }
 
@@ -396,7 +434,15 @@ fn read_card_window(
     }
 
     let native_page = word(env, window + 0xa8)?;
-    let actual_pages = ((count + CARD_PAGE_SIZE - 1) / CARD_PAGE_SIZE) as u32;
+    // Survival retains the stock two-card page. A chapter page must match
+    // the live stride and page count, even if the layout hook was skipped.
+    let layout = env.framework_state.opengles.ds_chapter_page.filter(|plan| {
+        kind == CardKind::Chapter
+            && word(env, window + 0xa4) == Some(plan.stride())
+            && word(env, window + 0xac) == Some((count as u32).div_ceil(plan.columns))
+    });
+    let columns = layout.map_or(CARD_PAGE_SIZE, |page| page.columns as usize);
+    let actual_pages = count.div_ceil(columns) as u32;
     let stored_pages = word(env, window + 0xac).unwrap_or(actual_pages);
     let page_count = stored_pages.clamp(1, actual_pages);
     let current_page = native_page.min(page_count - 1);
@@ -422,9 +468,16 @@ fn read_card_window(
     // current build. The panel is still two columns, so use the verified
     // two-column slots only when every item reports the same geometry.
     let shared_rect = cards.first().map(|card| card.rect);
-    if shared_rect.is_some_and(|rect| cards.iter().all(|card| card.rect == rect)) {
+    if let Some(plan) = layout {
+        for button in &mut cards {
+            let slot = button.card_index()? % columns;
+            button.rect = [
+                (plan.left - 1 + 154 * slot as u32) as f32, plan.top as f32, 154.0, 142.0,
+            ];
+        }
+    } else if shared_rect.is_some_and(|rect| cards.iter().all(|card| card.rect == rect)) {
         for (i, card) in cards.iter_mut().enumerate() {
-            card.rect = if i % CARD_PAGE_SIZE == 0 {
+            card.rect = if i % columns == 0 {
                 [90.0, 58.0, 155.0, 170.0]
             } else {
                 [270.0, 58.0, 155.0, 170.0]
@@ -434,10 +487,14 @@ fn read_card_window(
     if cards.is_empty() {
         return None;
     }
+    let canvas = layout.and_then(|_| crate::ds_arbitrary_aspect::requested_screen(env))
+        .map(|(a, b)| FrontendCanvas::from_screen(a, b));
     Some(CardWindow {
+        canvas,
         kind,
         window,
         page: current_page,
+        columns,
         page_count,
         cards,
     })
@@ -457,7 +514,17 @@ fn scan_widgets(env: &Environment, handler: u32, page: u32) -> (Vec<Button>, Opt
         .collect();
     let card_window = read_card_window(env, handler, page, &named);
     if let Some(card) = &card_window {
-        buttons.extend(card.cards.iter().cloned());
+        if let Some(canvas) = card.canvas {
+            // Keep all items for next/previous navigation but only expose
+            // current-page widgets for hover. Adjacent pages reuse the slots.
+            buttons.extend(card.cards.iter().filter(|b| b.card_index()
+                .is_some_and(|i| card_on_page(i, card.page, card.columns))).cloned());
+            for button in &mut buttons {
+                button.rect = canvas.project(button.rect);
+            }
+        } else {
+            buttons.extend(card.cards.iter().cloned());
+        }
     }
     buttons.sort_by(|a, b| {
         a.rect[1]
@@ -521,20 +588,21 @@ fn card_indices(card: &CardWindow) -> Vec<usize> {
     card.cards.iter().filter_map(Button::card_index).collect()
 }
 
-fn card_on_page(index: usize, page: u32) -> bool {
-    index / CARD_PAGE_SIZE == page as usize
+fn card_on_page(index: usize, page: u32, columns: usize) -> bool {
+    index / columns == page as usize
 }
 
 fn default_card_focus(
     selected: Option<usize>,
     previous: Option<usize>,
     page: u32,
+    columns: usize,
     indices: &[usize],
 ) -> Option<usize> {
     selected
-        .filter(|i| card_on_page(*i, page) && indices.contains(i))
-        .or_else(|| previous.filter(|i| card_on_page(*i, page) && indices.contains(i)))
-        .or_else(|| indices.iter().copied().find(|i| card_on_page(*i, page)))
+        .filter(|i| card_on_page(*i, page, columns) && indices.contains(i))
+        .or_else(|| previous.filter(|i| card_on_page(*i, page, columns) && indices.contains(i)))
+        .or_else(|| indices.iter().copied().find(|i| card_on_page(*i, page, columns)))
         .or_else(|| indices.first().copied())
 }
 
@@ -558,13 +626,14 @@ fn card_navigation(
     focus: usize,
     current_page: u32,
     page_count: u32,
+    columns: usize,
     indices: &[usize],
 ) -> CardStep {
-    if !indices.contains(&focus) || !card_on_page(focus, current_page) {
+    if !indices.contains(&focus) || !card_on_page(focus, current_page, columns) {
         return CardStep::Stay;
     }
-    let start = current_page as usize * CARD_PAGE_SIZE;
-    let end = start.saturating_add(CARD_PAGE_SIZE);
+    let start = current_page as usize * columns;
+    let end = start.saturating_add(columns);
     match action {
         Action::Right => {
             if let Some(next) = indices.iter().copied().find(|i| *i > focus && *i < end) {
@@ -574,7 +643,7 @@ fn card_navigation(
                 if let Some(target) = indices
                     .iter()
                     .copied()
-                    .find(|i| *i >= end && card_on_page(*i, current_page + 1))
+                    .find(|i| *i >= end && card_on_page(*i, current_page + 1, columns))
                 {
                     return CardStep::Turn {
                         action,
@@ -597,7 +666,7 @@ fn card_navigation(
                     .iter()
                     .rev()
                     .copied()
-                    .find(|i| *i < start && card_on_page(*i, current_page - 1))
+                    .find(|i| *i < start && card_on_page(*i, current_page - 1, columns))
                 {
                     return CardStep::Turn {
                         action,
@@ -703,7 +772,7 @@ pub(super) fn observe(env: &Environment, owner: u32, page: u32, difficulty: bool
             } else {
                 None
             };
-            default_card_focus(selected, previous, card.page, &indices)
+            default_card_focus(selected, previous, card.page, card.columns, &indices)
         };
         if let Some(index) = target {
             if set_card_focus(&mut live, index) {
@@ -798,14 +867,14 @@ pub(super) fn hover(point: Point) {
     }
 }
 
-pub(super) fn cursor() -> Option<Point> {
+pub(super) fn cursor(show_icon: bool) -> Option<Point> {
     if modal::active(){return modal::cursor();}
     if !super::capture_menu() {
         return None;
     }
     let live = LIVE.lock().unwrap();
     if live.cursor {
-        live.buttons.get(live.focus).map(Button::center)
+        live.buttons.get(live.focus).map(|b| b.cursor_point(live.page, show_icon))
     } else {
         None
     }
@@ -1141,6 +1210,10 @@ fn activate(env: &mut Environment, work: &MenuWork) {
     }
 }
 
+pub(super) fn tick_offline_store(env: &mut Environment) {
+    modal::tick_offline_store(env);
+}
+
 pub(super) fn tick(env: &mut Environment) {
     modal::tick(env);
     if modal::active(){return;}
@@ -1190,10 +1263,35 @@ pub(super) fn tick(env: &mut Environment) {
         geometry.push((button.widget, rect));
     }
     env.mem.free(rect_buffer);
+    // Options' arrows and confirm button are anchored to the true right
+    // edge. Project their native rectangles before the 480-point clip.
+    // The old iPad profile already uses logical fallback rectangles.
+    let options_canvas = if page == 18 && !crate::ds_frontend_profile::is_ipad1311(env) {
+        crate::ds_arbitrary_aspect::requested_screen(env)
+            .map(|(a, b)| FrontendCanvas::from_screen(a, b))
+    } else {
+        None
+    };
     {
         let mut live = LIVE.lock().unwrap();
         if live.owner == owner {
-            if let Some(card)=&live.card_window {restore_card_geometry(card,&mut geometry);}
+            if let Some(canvas) = options_canvas {
+                for (_, rect) in &mut geometry {
+                    *rect = canvas.project(*rect);
+                }
+            } else if let Some(card) = &live.card_window {
+                if let Some(canvas) = card.canvas {
+                    // GetActiveRect returns item-local bounds, including on
+                    // single-card pages. Use the actual global carousel slots.
+                    for (widget, rect) in &mut geometry {
+                        let guest = card.cards.iter().find(|item| item.widget == *widget)
+                            .map_or(*rect, |item| item.rect);
+                        *rect = canvas.project(guest);
+                    }
+                } else {
+                    restore_card_geometry(card, &mut geometry);
+                }
+            }
             let unfocused = live.focus == usize::MAX;
             let selected = live.buttons.get(live.focus).map(|button| button.id.clone());
             for button in &mut live.buttons {
@@ -1338,7 +1436,7 @@ pub(super) fn tick(env: &mut Environment) {
                                 let native_page = word(env, card.window + 0xa8).unwrap_or(u32::MAX);
                                 if live.pending.is_none()
                                     && native_page == card.page
-                                    && card_on_page(card_focus, card.page)
+                                    && card_on_page(card_focus, card.page, card.columns)
                                 {
                                     if let Some(button) = card_button(&card, card_focus).cloned() {
                                         activation = Some(MenuWork {
@@ -1374,6 +1472,7 @@ pub(super) fn tick(env: &mut Environment) {
                                         card_focus,
                                         card.page,
                                         card.page_count,
+                                        card.columns,
                                         &indices,
                                     ) {
                                         CardStep::Stay => {}
@@ -1397,7 +1496,7 @@ pub(super) fn tick(env: &mut Environment) {
                                                     live.pending = Some(PagePending {
                                                         window: card.window,
                                                         target_page: (target_focus
-                                                            / CARD_PAGE_SIZE)
+                                                            / card.columns)
                                                             as u32,
                                                         target_focus,
                                                         settle_ticks: CARD_PAGE_SETTLE_TICKS,
@@ -1465,6 +1564,29 @@ pub(super) fn tick(env: &mut Environment) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn main_menu_pad_indicator_never_changes_activation_or_other_pages() {
+        for (idx, id) in ["BTN_PLAY", "BTN_OPTIONS", "BTN_EXTRAS", "BTN_INFO", "BTN_DS"].iter().enumerate() {
+            let button = Button {
+                id: (*id).into(), widget: 0x1000, vtable: 0x2000,
+                rect: [10.0 + idx as f32 * 108.0, 268.0, 100.0, 35.0],
+            };
+            let x = button.rect[0];
+            let center = Point::new(x + 50.0, 285.5);
+            assert_eq!(button.cursor_point(5, false), center);
+            assert_eq!(button.cursor_point(6, true), center);
+            let visual = button.cursor_point(5, true);
+            if *id == "BTN_DS" {
+                assert_eq!(visual, center);
+            } else {
+                assert!(visual.x > x && visual.x + 20.0 < x + 35.0);
+                assert_eq!(visual.y, center.y);
+            }
+            assert_eq!(button.center(), center);
+        }
+    }
+
 
     #[test]
     fn difficulty_navigation_schedules_native_selection_without_confirmation() {
@@ -1551,12 +1673,27 @@ mod tests {
     #[test]
     fn repeated_local_card_rectangles_do_not_replace_global_column_slots() {
         let cards:Vec<_>=(0..2).map(|i|Button{id:format!("CARD_{i}"),widget:100+i,vtable:1,rect:[90.+i as f32*180.,58.,155.,170.]}).collect();
-        let card=CardWindow{kind:CardKind::Chapter,window:1,page:0,page_count:1,cards};
+        let card=CardWindow{canvas:None,kind:CardKind::Chapter,window:1,page:0,page_count:1,columns:2,cards};
         let mut local=[(100,[0.,0.,154.,142.]),(101,[0.,0.,154.,142.])];
         restore_card_geometry(&card,&mut local);
         assert_eq!(local[0].1,[90.,58.,155.,170.]);assert_eq!(local[1].1,[270.,58.,155.,170.]);
         let mut global=[(100,[85.,55.,150.,160.]),(101,[265.,55.,150.,160.])];let original=global;
         restore_card_geometry(&card,&mut global);assert_eq!(global,original);
+    }
+
+    #[test]
+    fn ultrawide_chapter_focus_includes_the_last_card_and_right_arrow() {
+        let screen = FrontendCanvas::from_screen(320, 747);
+        let mut end = 0.0;
+        for x in [64., 218., 372., 526., 685.] {
+            let width = if x == 685. { 45. } else { 154. };
+            let [left, _, w, _] = screen.project([x, 84., width, 142.]);
+            assert!(left + 0.001 >= end && left + w <= 480.);
+            assert!(((left + w * 0.5) / 480. - (x + width * 0.5) / 747.).abs() < 0.0001);
+            end = left + w;
+        }
+        let rect = [85., 84., 154., 142.];
+        assert_eq!(FrontendCanvas::from_screen(480, 320).project(rect), rect);
     }
 
     #[test]
@@ -1582,43 +1719,64 @@ mod tests {
     #[test]
     fn card_focus_prefers_native_selection_then_restores_previous_page_focus() {
         let indices = [0, 1, 2, 3, 4];
-        assert_eq!(default_card_focus(Some(2), Some(3), 1, &indices), Some(2));
-        assert_eq!(default_card_focus(Some(0), Some(3), 1, &indices), Some(3));
-        assert_eq!(default_card_focus(None, Some(0), 1, &indices), Some(2));
-        assert_eq!(default_card_focus(None, None, 2, &indices), Some(4));
+        assert_eq!(default_card_focus(Some(2), Some(3), 1, 2, &indices), Some(2));
+        assert_eq!(default_card_focus(Some(0), Some(3), 1, 2, &indices), Some(3));
+        assert_eq!(default_card_focus(None, Some(0), 1, 2, &indices), Some(2));
+        assert_eq!(default_card_focus(None, None, 2, 2, &indices), Some(4));
+    }
+
+    #[test]
+    fn chapter_navigation_uses_real_page_width_and_keeps_the_last_card() {
+        let indices = (0..17).collect::<Vec<_>>();
+        for width in [1, 2, 3, 4, 5, 7] {
+            let pages = indices.len().div_ceil(width) as u32;
+            for focus in 0..indices.len() {
+                let page = (focus / width) as u32;
+                let next = card_navigation(Action::Right, focus, page, pages, width, &indices);
+                if focus == 16 {
+                    assert_eq!(next, CardStep::Stay);
+                } else if (focus + 1) % width == 0 {
+                    assert_eq!(next, CardStep::Turn { action: Action::Right, target_focus: focus + 1 });
+                    assert_eq!(card_navigation(Action::Left, focus + 1, page + 1, pages, width, &indices),
+                               CardStep::Turn { action: Action::Left, target_focus: focus });
+                } else {
+                    assert_eq!(next, CardStep::Move(focus + 1));
+                }
+            }
+        }
     }
 
     #[test]
     fn card_navigation_turns_only_at_page_edges() {
         let indices = [0, 1, 2, 3, 4];
         assert_eq!(
-            card_navigation(Action::Right, 0, 0, 3, &indices),
+            card_navigation(Action::Right, 0, 0, 3, 2, &indices),
             CardStep::Move(1)
         );
         assert_eq!(
-            card_navigation(Action::Right, 1, 0, 3, &indices),
+            card_navigation(Action::Right, 1, 0, 3, 2, &indices),
             CardStep::Turn {
                 action: Action::Right,
                 target_focus: 2
             }
         );
         assert_eq!(
-            card_navigation(Action::Left, 2, 1, 3, &indices),
+            card_navigation(Action::Left, 2, 1, 3, 2, &indices),
             CardStep::Turn {
                 action: Action::Left,
                 target_focus: 1
             }
         );
         assert_eq!(
-            card_navigation(Action::Left, 3, 1, 3, &indices),
+            card_navigation(Action::Left, 3, 1, 3, 2, &indices),
             CardStep::Move(2)
         );
         assert_eq!(
-            card_navigation(Action::Right, 4, 2, 3, &indices),
+            card_navigation(Action::Right, 4, 2, 3, 2, &indices),
             CardStep::Stay
         );
         assert_eq!(
-            card_navigation(Action::Left, 0, 0, 3, &indices),
+            card_navigation(Action::Left, 0, 0, 3, 2, &indices),
             CardStep::Stay
         );
     }
@@ -1627,11 +1785,11 @@ mod tests {
     fn card_navigation_does_not_act_across_a_stale_page() {
         let indices = [0, 1, 2, 3];
         assert_eq!(
-            card_navigation(Action::Right, 1, 1, 2, &indices),
+            card_navigation(Action::Right, 1, 1, 2, 2, &indices),
             CardStep::Stay
         );
         assert_eq!(
-            card_navigation(Action::Confirm, 1, 0, 2, &indices),
+            card_navigation(Action::Confirm, 1, 0, 2, 2, &indices),
             CardStep::Stay
         );
     }

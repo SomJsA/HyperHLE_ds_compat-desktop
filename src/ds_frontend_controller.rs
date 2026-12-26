@@ -67,6 +67,11 @@ pub(crate) fn configured() -> bool {
 pub(crate) fn native_modal_verified(env: &crate::Environment) -> bool {
     native::modal_verified(env)
 }
+
+pub(crate) fn offline_store_owns_triggers() -> bool {
+    crate::frameworks::store_kit::pc_offline_preview_requested()
+        && (crate::ds_offline_station::view().is_some() || native::store_context())
+}
 pub(crate) fn enabled() -> bool {
     SUPPORTED.load(Ordering::Relaxed) && configured()
 }
@@ -106,6 +111,10 @@ pub(crate) fn keyboard_hints() -> bool {
         Ok("keyboard")=>true,Ok("gamepad")=>false,
         _=>INPUT_DEVICE.load(Ordering::Relaxed)!=2,
     }
+}
+
+pub(crate) fn last_input_was_gamepad() -> bool {
+    INPUT_DEVICE.load(Ordering::Relaxed) == 2
 }
 pub(crate) fn observe_frame(frame: u64) {
     SCENE_DIALOG_FRAME.store(frame, Ordering::Relaxed);
@@ -276,6 +285,9 @@ pub(crate) fn native_difficulty_verified(env: &crate::Environment) -> bool {
     native::difficulty_verified(env)
 }
 pub(crate) fn queue_menu_action(action: Action) {
+    if crate::ds_offline_station::action(action) {
+        return;
+    }
     if std::env::var("TOUCHHLE_DS_FRONTEND_TRACE").as_deref() == Ok("1") {
         echo!(
             "[DSfrontendInput] queue menu action={:?} state={}",
@@ -302,6 +314,10 @@ pub(crate) fn queue_menu_action(action: Action) {
         native::legacy::queue(action);
     } else {native::queue(action);}
 }
+pub(crate) fn tick_offline_store(env: &mut crate::Environment) {
+    native::tick_offline_store(env);
+}
+
 pub(crate) fn tick_native(env: &mut crate::Environment) {
     loading::tick(env);
     if !loading::active() {
@@ -311,7 +327,14 @@ pub(crate) fn tick_native(env: &mut crate::Environment) {
 }
 pub(crate) fn menu_cursor() -> Option<Point> {
     if loading::active(){return None;}
-    native::cursor()
+    native::cursor(false)
+}
+pub(crate) fn menu_display_cursor() -> Option<Point> {
+    if loading::active() { return None; }
+    // Page 5 also sets focus before the first input, and accepts keyboard
+    // navigation. Only the painted focus marker uses the icon offset.
+    // Physical hover disables live.cursor. Activation still uses menu_cursor.
+    native::cursor(true)
 }
 pub(crate) fn hover(point: Point) {
     if loading::active(){return;}

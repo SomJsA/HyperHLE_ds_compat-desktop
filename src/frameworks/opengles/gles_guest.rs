@@ -17,8 +17,12 @@ use std::collections::HashMap;
 use std::slice::from_raw_parts;
 use std::sync::{Arc, Mutex, OnceLock};
 
+#[path = "ds_intro_logo.rs"]
+mod ds_intro_logo;
 #[path = "ds_input_region.rs"]
 mod ds_input_region;
+#[path = "ds_desktop_actions.rs"]
+mod ds_desktop_actions;
 #[path = "ds_interaction_policy.rs"]
 mod ds_interaction_policy;
 #[path = "ds_qte.rs"]
@@ -1036,7 +1040,7 @@ fn ds_test_inject_qte_state(env: &mut Environment, state: u32) {
     echo!("[DStest-qte] injected player_state={} at player={:#x}", state, player);
 }
 
-fn ds_try_current_prompt_gesture(env: &mut Environment) -> Option<String> {
+fn ds_try_current_prompt_gesture(env: &mut Environment, context_melee: bool) -> Option<String> {
     let _qte_input_span=crate::ds_stutter_probe::Span::new(14,0);
     let (hud, player) = ds_current_hud_player(env)?;
     let player_state: u32 = env.mem.read(ConstPtr::from_bits(player + 0x208));
@@ -1153,28 +1157,13 @@ fn ds_try_current_prompt_gesture(env: &mut Environment) -> Option<String> {
             ))
         }
         _ => {
-            if player_state == 9 {
+            if player_state == 9 || !context_melee {
                 return None;
             }
-            let swipe_override: u8 = env
-                .mem
-                .read(crate::mem::ConstPtr::<u8>::from_bits(hud + 0x1c4));
-            let stomp: u8 = env
-                .mem
-                .read(crate::mem::ConstPtr::<u8>::from_bits(hud + 0x1cd));
-            let slash: u8 = env
-                .mem
-                .read(crate::mem::ConstPtr::<u8>::from_bits(hud + 0x1ce));
-            if swipe_override & 1 == 0 && (stomp != 0 || slash != 0) {
-                let select_stomp: u8 = env
-                    .mem
-                    .read(crate::mem::ConstPtr::<u8>::from_bits(hud + 0x1cc));
-                let stomp = select_stomp != 0 || slash == 0;
-                let addr = ds_start_context_attack(env, player, stomp)?;
-                let label = if stomp { "stomp" } else { "slash" };
-                return Some(format!("[DSqte] {label} prompt -> engine action {addr:#x}"));
-            }
-            None
+            let stomp = ds_hud_context_attack(env, hud)?;
+            let addr = ds_start_context_attack(env, player, stomp)?;
+            let label = if stomp { "stomp" } else { "slash" };
+            Some(format!("[DSqte] {label} prompt -> engine action {addr:#x}"))
         }
     }
 }
@@ -1945,7 +1934,7 @@ mod station_vptr_tests {
 /// (both ignore their transform argument), then the original OnInteract. The
 /// predicates preserve distance, facing, chapter state and active-combat gates.
 fn ds_press_native_station(env:&mut Environment)->Option<(&'static str,u32)> {
-    if !cfg!(target_os="windows") {return None;}
+    if !cfg!(target_os="windows") && !crate::window::ds_verified_desktop_controls() {return None;}
     let layout = crate::ds_station_profile::Layout::identify(env)?;
     let (hud,player)=ds_current_hud_player(env)?;
     if ds_read_aim_word(env,hud+0x234)!=Some(0) {return None;}
@@ -2141,11 +2130,11 @@ fn ds_apply_pc_inputs(env:&mut Environment) {
     let movement=crate::window::ds_pc_input::movement(input.x,input.y,aiming!=0 && aimed_walk,cap);
     let active=movement.x.abs()>0.0001 || movement.y.abs()>0.0001;
     let changed_context=env.framework_state.opengles.ds_pc_move_player!=player;
-    if active || env.framework_state.opengles.ds_pc_move_active || changed_context {
-        ds_native_vector(env,player,1,movement.x,movement.y,movement.sprint);
-    }
+    let dispatched = if active || env.framework_state.opengles.ds_pc_move_active || changed_context {
+        Some(ds_native_vector(env,player,1,movement.x,movement.y,movement.sprint))
+    } else { None };
     if movement.limited!=env.framework_state.opengles.ds_pc_forward_limited || active!=env.framework_state.opengles.ds_pc_move_active {
-        echo!("[DSpcMove] raw=({:.3},{:.3}) native=({:.3},{:.3}) aiming={} forward_limit={} sprint={}",input.x,input.y,movement.x,movement.y,aiming,movement.limited,movement.sprint);
+        echo!("[DSpcMove] raw=({:.3},{:.3}) native=({:.3},{:.3}) aiming={} forward_limit={} sprint={} dispatched={dispatched:?}",input.x,input.y,movement.x,movement.y,aiming,movement.limited,movement.sprint);
     }
     env.framework_state.opengles.ds_pc_move_player=player;
     env.framework_state.opengles.ds_pc_move_active=active;
@@ -2413,6 +2402,10 @@ fn ds_invoke_hud_string(
 
 fn ds_native_hud_command(env: &mut Environment, command: crate::window::ds_hud_commands::HudCommand) {
     use crate::window::ds_hud_commands::{HudCommand, Layout};
+    let command = if command == HudCommand::AimUp {
+        if ds_desktop_actions::consume_jump_chord(env) { return; }
+        HudCommand::Weapon1
+    } else { command };
     if command == HudCommand::Locator { ds_player_shortcuts::locator(env); return; }
     let Some(profile) = ds_native_profile(env) else { return; };
     let Some(layout) = Layout::for_get_hud(profile.get_hud) else { return; };
@@ -2477,20 +2470,110 @@ fn ds_native_hud_command(env: &mut Environment, command: crate::window::ds_hud_c
     );
 }
 
+fn ds_hud_melee_prompt(env: &Environment, hud: u32) -> Option<[u8; 3]> {
+    let swipe = env.mem.get_bytes_fallible(ConstVoidPtr::from_bits(hud + 0x1c4), 1)?;
+    if swipe[0] & 1 != 0 {
+        return None;
+    }
+    env.mem.get_bytes_fallible(ConstVoidPtr::from_bits(hud + 0x1cc), 3)?.try_into().ok()
+}
+
+fn ds_hud_context_attack(env: &Environment, hud: u32) -> Option<bool> {
+    let [selector, stomp, slash] = ds_hud_melee_prompt(env, hud)?;
+    match (stomp != 0, slash != 0) {
+        (false, false) => None,
+        (true, false) => Some(true),
+        (false, true) => Some(false),
+        (true, true) => Some(selector != 0),
+    }
+}
+
 fn ds_gamepad_context_combat(env: &mut Environment) {
     let Some((hud, player)) = ds_current_hud_player(env) else {
         echo!("[DSpad] LB ignored: no player");
         return;
     };
-    // This selector belongs to Hud, not Player. Reading Player+1cc always
-    // chose slash at stomp crates, despite E reading the correct HUD fields.
-    let selected: u8 = env
-        .mem
-        .read(crate::mem::ConstPtr::<u8>::from_bits(hud + 0x1cc));
-    let label = if selected != 0 { "LB stomp" } else { "LB melee" };
-    if let Some(addr) = ds_start_context_attack(env, player, selected != 0) {
+    if ds_read_aim_word(env, hud + 0x234) != Some(0)
+        || matches!(ds_read_aim_word(env, player + 0x208), None | Some(9 | 10))
+    {
+        return;
+    }
+    let Some(stomp) = ds_hud_context_attack(env, hud) else { return; };
+    let label = if stomp { "stomp" } else { "slash" };
+    if let Some(addr) = ds_start_context_attack(env, player, stomp) {
         echo!("[DSpad] {label} -> engine action {addr:#x}");
     }
+}
+
+fn ds_desktop_combat_context(
+    env: &mut Environment,
+) -> (crate::window::ds_pc_combat_input::Context, Option<(u32, u32)>) {
+    use crate::window::ds_pc_combat_input::Context;
+    if crate::ds_frontend_controller::capture_menu()
+        || crate::ds_frontend_controller::capture_scene_dialog()
+        || crate::ds_offline_station::view().is_some()
+    {
+        return (Context::Blocked, None);
+    }
+    let Some((hud, player)) = ds_current_hud_player(env) else { return (Context::Blocked, None); };
+    let swipe = env.mem.get_bytes_fallible(ConstVoidPtr::from_bits(hud + 0x1c4), 1);
+    if ds_read_aim_word(env, hud + 0x234) != Some(0)
+        || !swipe.is_some_and(|bytes| bytes[0] & 1 == 0)
+    {
+        return (Context::Blocked, None);
+    }
+    let state = ds_read_aim_word(env, player + 0x208);
+    let aiming = env.mem.get_bytes_fallible(ConstVoidPtr::from_bits(player + 0x1e1), 1);
+    let aiming = aiming.map(|bytes| bytes[0] != 0);
+    let context = match (state, aiming) {
+        (Some(0x12), _) => Context::Kinesis,
+        (Some(0 | 3 | 6), Some(true)) => Context::Aiming,
+        (Some(0), Some(false)) if !env.framework_state.opengles.ds_aim_hold_requested => Context::Holstered,
+        _ => Context::Blocked,
+    };
+    (context, Some((hud, player)))
+}
+
+fn ds_dispatch_desktop_combat(env: &mut Environment, death_cancelled: bool) {
+    use crate::window::ds_fire_control::{enqueue, Input};
+    use crate::window::ds_pc_combat_input::{Action, Context};
+    if !env.window.as_mut().is_some_and(|window| window.ds_begin_combat_dispatch()) {
+        return;
+    }
+    // Stop the old shot before a later valid press in this same input turn.
+    if crate::window::DS_FIRE_RELEASE_REQUEST.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        enqueue(Input::Cancel);
+    }
+    let mut exclusive_action = death_cancelled;
+    while env.window.as_ref().is_some_and(|window| window.ds_has_combat_edges()) {
+        let (context, owner) = if exclusive_action {
+            (Context::Blocked, None)
+        } else {
+            ds_desktop_combat_context(env)
+        };
+        let Some((button, action)) = env.window_mut().ds_next_combat_action(context) else { break; };
+        match action {
+            Some(Action::Fire(input)) => enqueue(input),
+            Some(Action::Throw) => {
+                let how = ds_press_action(env, 0x06);
+                enqueue(Input::Cancel);
+                echo!("[DSf] {} launches held object: {how}", button.label());
+                exclusive_action = true;
+            }
+            Some(attack @ (Action::Slash | Action::Stomp)) => {
+                let Some((hud, player)) = owner else { continue; };
+                let stomp = attack == Action::Stomp;
+                if let Some(addr) = ds_desktop_actions::melee(env, hud, player, stomp) {
+                    enqueue(Input::Cancel);
+                    let attack = if stomp { "stomp" } else { "slash" };
+                    echo!("[DScombat] {} -> native {attack} {addr:#x}", button.label());
+                    exclusive_action = true;
+                }
+            }
+            None => {}
+        }
+    }
+    env.window_mut().ds_end_combat_dispatch();
 }
 
 fn ds_selected_fire_weapon(
@@ -3566,9 +3649,8 @@ fn glScissor(env: &mut Environment, x: GLint, y: GLint, width: GLsizei, height: 
     // already have the exact dimensions the guest requested (Dead Space's
     // pickup popup is one example). Scaling their scissor box makes the game
     // render only into the lower-left 1/scale_hack² of the offscreen texture.
-    let factor = scale_hack_for_current_framebuffer(env);
-    let (x, y) = (x * factor, y * factor);
-    let (width, height) = (width * factor, height * factor);
+    let q = drawable_quarters_for_current_framebuffer(env);
+    let (x, y, width, height) = super::sampling::rect(x, y, width, height, q);
     with_ctx_and_mem(env, |gles, _mem| unsafe {
         gles.Scissor(x, y, width, height)
     })
@@ -3642,9 +3724,8 @@ fn glViewport(env: &mut Environment, x: GLint, y: GLint, width: GLsizei, height:
     // See glScissor above. Applying scale-hack to an offscreen viewport makes
     // layout-generated UI textures contain only their lower-left quadrant,
     // even though the render target itself is correctly sized.
-    let factor = scale_hack_for_current_framebuffer(env);
-    let (x, y) = (x * factor, y * factor);
-    let (width, height) = (width * factor, height * factor);
+    let q = drawable_quarters_for_current_framebuffer(env);
+    let (x, y, width, height) = super::sampling::rect(x, y, width, height, q);
     with_ctx_and_mem(env, |gles, _mem| unsafe {
         gles.Viewport(x, y, width, height)
     })
@@ -4252,8 +4333,7 @@ fn glRenderbufferStorageMultisampleAPPLE(
 ) {
     // Apply --scale-hack so an MSAA renderbuffer matches the size of the
     // single-sample one it'll be resolved into.
-    let factor = env.options.scale_hack.get() as GLsizei;
-    let (width, height) = (width * factor, height * factor);
+    let (_, _, width, height) = super::sampling::rect(0, 0, width, height, drawable_scale_quarters(env));
     with_ctx_and_mem(env, |gles, _mem| unsafe {
         gles.RenderbufferStorageMultisampleAPPLE(target, samples, internalformat, width, height)
     })
@@ -4546,6 +4626,8 @@ fn glDrawElements(
             }
         }
     }
+    let fit_intro_logo = crate::ds_arbitrary_aspect::armed()
+        && ds_intro_logo::sprite_batch(env.cpu.regs()[crate::cpu::Cpu::LR], mode, count, type_);
     with_ctx_and_mem(env, |gles, mem| unsafe {
         let disabled_arrays = guard_client_vertex_arrays(gles, mem);
         let fog_state_backup = clamp_fog_state_values(gles);
@@ -4571,7 +4653,9 @@ fn glDrawElements(
             indices,
             gles11::ELEMENT_ARRAY_BUFFER_BINDING,
         );
+        let intro_logo = fit_intro_logo.then(|| ds_intro_logo::begin(gles, mem, indices)).flatten();
         gles.DrawElements(mode, count, type_, indices);
+        ds_intro_logo::end(gles, intro_logo);
         crate::gles::ds_fog_scope::end(gles,shader_fog_saved);
         restore_fog_state_values(gles, fog_state_backup);
         for index in disabled_arrays {
@@ -6356,6 +6440,9 @@ fn glClear(env: &mut Environment, mask: GLbitfield) {
             .store(false, std::sync::atomic::Ordering::Relaxed);
         crate::window::ds_fire_control::enqueue(crate::window::ds_fire_control::Input::Cancel);
     }
+    if mask & gles11::COLOR_BUFFER_BIT != 0 {
+        ds_dispatch_desktop_combat(env, death_cancel);
+    }
     if !death_cancel
         && mask & gles11::COLOR_BUFFER_BIT != 0
         && crate::window::DS_CONTEXT_COMBAT_REQUEST
@@ -6431,27 +6518,39 @@ fn glClear(env: &mut Environment, mask: GLbitfield) {
             if due {
                 LAST_QTE_STAGE.store(key, std::sync::atomic::Ordering::Relaxed);
                 if key != u64::MAX {
-                    if let Some(message) = ds_try_current_prompt_gesture(env) {
+                    if let Some(message) = ds_try_current_prompt_gesture(env, false) {
                         echo!("{}", message);
                     }
                 }
             }
         }
     }
-    if mask & gles11::COLOR_BUFFER_BIT != 0
-        && crate::window::DS_EKEY_INTERACT.swap(false, std::sync::atomic::Ordering::Relaxed)
+    let (keyboard_interact, pad_interact) = if mask & gles11::COLOR_BUFFER_BIT != 0 {
+        use std::sync::atomic::Ordering::Relaxed;
+        (crate::window::DS_EKEY_INTERACT.swap(false, Relaxed),
+            crate::window::DS_PAD_INTERACT_REQUEST.swap(false, Relaxed))
+    } else {
+        (false, false)
+    };
+    let shoulder = mask & gles11::COLOR_BUFFER_BIT != 0
+        && crate::window::DS_PAD_SHOULDER.swap(false, std::sync::atomic::Ordering::Relaxed)
+        && !keyboard_interact && !pad_interact && !death_cancel
+        && !crate::ds_frontend_controller::capture_menu()
+        && crate::ds_offline_station::view().is_none();
+    let pad_interact = pad_interact || shoulder;
+    if (keyboard_interact || pad_interact)
         && !crate::ds_frontend_controller::capture_scene_dialog()
     {
         if env.window.is_none() {
             log!("[DSe] E pressed but there is no window; ignoring");
-        } else if std::env::var_os("TOUCHHLE_DS_EKEY_TAP").is_none() {
+        } else if pad_interact || std::env::var_os("TOUCHHLE_DS_EKEY_TAP").is_none() {
             // Default path (2026-10-16): drive the *object's* own action button
             // through the engine instead of injecting a screen tap. A tap is a
             // plain screen event and the game may read it as look/fire (user:
             // "按 E 会开枪或者变成转身"); `SendAction` cannot be misread.
             // ★ Gating: with no live region for any code in the list, E does
             // *nothing* - that is the fix for "正常时候按 E 会开枪/转身".
-            if std::env::var("TOUCHHLE_DS_TEST_QTE_INJECT").as_deref() == Ok("1") {
+            if keyboard_interact && std::env::var("TOUCHHLE_DS_TEST_QTE_INJECT").as_deref() == Ok("1") {
                 if let Some((_hud, p)) = ds_current_hud_player(env) {
                     env.mem.write(crate::mem::MutPtr::<u32>::from_bits(p + 0x208), 9);
                     let stage = ds_qte_layout(env).unwrap_or(CURRENT_QTE).stage;
@@ -6459,8 +6558,13 @@ fn glClear(env: &mut Environment, mask: GLbitfield) {
                     echo!("[DStest-qte] forced state 9 before gesture check player={:#x}", p);
                 }
             }
-            if let Some(message) = ds_try_current_prompt_gesture(env) {
+            if let Some(message) = ds_try_current_prompt_gesture(env, keyboard_interact || shoulder) {
                 echo!("{}", message);
+                return;
+            }
+            if pad_interact && ds_current_hud_player(env).is_some_and(|(_, player)| {
+                matches!(ds_read_aim_word(env, player + 0x208), Some(9 | 10))
+            }) {
                 return;
             }
             if ds_try_death_confirm(env) {
@@ -6472,7 +6576,7 @@ fn glClear(env: &mut Environment, mask: GLbitfield) {
                 return;
             }
 
-            let codes = ekey_codes();
+            let codes = if keyboard_interact { ekey_codes() } else { vec![0x10] };
             // Discover new drops before ranking them against already cached
             // doors/benches. QTEs were handled above and never pay this scan.
             ds_refresh_action_forwarders(env, 30);
@@ -6505,6 +6609,7 @@ fn glClear(env: &mut Environment, mask: GLbitfield) {
                     h,
                     if live_s.is_empty() { "-" } else { &live_s }
                 ),
+                None if shoulder => ds_desktop_actions::shoulder_fallback(env),
                 None => echo!(
                     "[DSe] no live interact region for {:?}; nothing pressed \
                      (live codes: {}; TOUCHHLE_DS_EKEY_TAP=1 restores the old tap \
@@ -9156,9 +9261,18 @@ pub(crate) fn drawable_fbo_of_current_ctx(env: &mut Environment) -> Option<GLuin
 /// offscreen framebuffers. Offscreen render targets are allocated at their
 /// requested pixel size; multiplying their viewport/scissor would clip layout
 /// output and render-to-texture effects.
-fn scale_hack_for_current_framebuffer(env: &mut Environment) -> GLsizei {
-    let scale = env.options.scale_hack.get() as GLsizei;
-    if scale <= 1
+fn drawable_scale_quarters(env: &mut Environment) -> GLsizei {
+    let tid = env.current_thread;
+    let state = &mut env.framework_state.opengles;
+    let ctx = (*state.current_ctx_for_thread(tid)).or(*state.current_ctx_for_thread(0));
+    let quarters = ctx.map(|id| env.objc.borrow::<EAGLContextHostObject>(id).render_quarters)
+        .unwrap_or(super::sampling::BASE);
+    (env.options.scale_hack.get() as GLsizei).saturating_mul(quarters)
+}
+
+fn drawable_quarters_for_current_framebuffer(env: &mut Environment) -> GLsizei {
+    let scale = drawable_scale_quarters(env);
+    if scale <= super::sampling::BASE
         || env
             .framework_state
             .opengles
@@ -9177,7 +9291,7 @@ fn scale_hack_for_current_framebuffer(env: &mut Environment) -> GLsizei {
         if framebuffer == 0 || drawable_fbo == Some(framebuffer) {
             scale
         } else {
-            1
+            super::sampling::BASE
         }
     })
 }
@@ -9261,6 +9375,40 @@ fn glBindRenderbufferOES(env: &mut Environment, target: GLenum, renderbuffer: GL
         gles.BindRenderbufferOES(target, renderbuffer)
     })
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+unsafe fn desktop_supports_depth24(gles: &mut dyn GLES) -> bool {
+    use std::ffi::CStr;
+
+    let version = gles.GetString(gles11::VERSION);
+    if version.is_null() {
+        return false;
+    }
+    let version = CStr::from_ptr(version.cast()).to_string_lossy();
+    let number = version.strip_prefix("OpenGL ES ").unwrap_or(&version);
+    if number
+        .split_once('.')
+        .and_then(|(major, _)| major.parse::<u32>().ok())
+        .is_some_and(|major| major >= 3)
+    {
+        return true;
+    }
+    let extensions = gles.GetString(gles11::EXTENSIONS);
+    if extensions.is_null() {
+        return false;
+    }
+    CStr::from_ptr(extensions.cast())
+        .to_bytes()
+        .split(|byte| byte.is_ascii_whitespace())
+        .any(|extension| {
+            if version.starts_with("OpenGL ES ") {
+                extension == b"GL_OES_depth24"
+            } else {
+                extension == b"GL_ARB_framebuffer_object" || extension == b"GL_EXT_framebuffer_object"
+            }
+        })
+}
+
 fn glRenderbufferStorageOES(
     env: &mut Environment,
     target: GLenum,
@@ -9272,7 +9420,42 @@ fn glRenderbufferStorageOES(
     // EAGLContext.renderbufferStorage:fromDrawable:, which applies scale-hack
     // itself. Calls reaching this function are guest-owned framebuffers and
     // must keep the exact dimensions requested by the app.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let repair_depth = target == gles11::RENDERBUFFER_OES
+        && internalformat == 0x81a5 // GL_DEPTH_COMPONENT16
+        && width > 0
+        && height > 0
+        && crate::ds_draw_env::var("TOUCHHLE_DS_PC_DEPTH24").as_deref() != Ok("0")
+        && crate::ds_frontend_profile::verified_current_134(
+            env.bundle.bundle_identifier(),
+            env.bundle.bundle_version(),
+            env.bins.first().and_then(|binary| binary.executable_sha256),
+        );
     with_ctx_and_mem(env, |gles, _mem| unsafe {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if repair_depth
+            && (gles.is_es2() || (cfg!(target_os = "macos") && !gles.is_native_es1()))
+            && desktop_supports_depth24(gles)
+        {
+            const DEPTH24: GLenum = 0x81a6;
+            const MAX_RENDERBUFFER_SIZE: GLenum = 0x84e8;
+            const RENDERBUFFER_DEPTH_SIZE: GLenum = 0x8d54;
+            let mut binding = 0;
+            let mut maximum = 0;
+            gles.GetIntegerv(gles11::RENDERBUFFER_BINDING_OES, &mut binding);
+            gles.GetIntegerv(MAX_RENDERBUFFER_SIZE, &mut maximum);
+            if binding != 0 && width <= maximum && height <= maximum {
+                gles.RenderbufferStorageOES(target, DEPTH24, width, height);
+                let mut bits = 0;
+                gles.GetRenderbufferParameterivOES(target, RENDERBUFFER_DEPTH_SIZE, &mut bits);
+                let marker = if gles.is_es2() { "DSes2-depth" } else { "DSdesktopDepth" };
+                if bits >= 24 {
+                    log!("[{marker}] guest D16 promoted to D24: {width}x{height} bits={bits}");
+                    return;
+                }
+                log!("[{marker}] D24 unavailable (bits={bits}); retaining guest D16");
+            }
+        }
         gles.RenderbufferStorageOES(target, internalformat, width, height)
     })
 }

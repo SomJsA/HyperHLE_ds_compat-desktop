@@ -9,6 +9,70 @@ mod sk_payment_queue;
 mod sk_product;
 
 use crate::dyld::{ConstantExports, HostConstant};
+use crate::objc::{id, msg};
+use crate::Environment;
+
+pub(crate) fn pc_offline_preview_requested() -> bool {
+    if !cfg!(any(target_os = "windows", target_os = "macos", target_os = "linux")) {
+        return false;
+    }
+    use std::path::PathBuf;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    struct Switch {
+        path: PathBuf,
+        next_poll: Instant,
+        enabled: bool,
+    }
+    static DEFAULT: OnceLock<bool> = OnceLock::new();
+    static SWITCH: OnceLock<Option<Mutex<Switch>>> = OnceLock::new();
+    let default = *DEFAULT.get_or_init(|| {
+        std::env::var("TOUCHHLE_DS_OFFLINE_STORE").as_deref() == Ok("1")
+    });
+    let Some(switch) = SWITCH.get_or_init(|| {
+        let path = std::env::var_os("TOUCHHLE_DS_OFFLINE_STORE_SWITCH").filter(|p| !p.is_empty())?;
+        Some(Mutex::new(Switch { path: path.into(), next_poll: Instant::now(), enabled: default }))
+    }) else {
+        return default;
+    };
+    let mut switch = switch.lock().unwrap();
+    let now = Instant::now();
+    if now >= switch.next_poll {
+        use std::io::Read;
+        switch.next_poll = now + Duration::from_millis(250);
+        let mut value = String::new();
+        let read = std::fs::File::open(&switch.path)
+            .and_then(|file| file.take(16).read_to_string(&mut value));
+        match (read, value.trim()) {
+            (Ok(_), "on") => switch.enabled = true,
+            (Ok(_), "off") => switch.enabled = false,
+            (Err(error), _) if error.kind() == std::io::ErrorKind::NotFound => switch.enabled = default,
+            _ => {} // An in-progress or invalid edit keeps the last accepted state.
+        }
+    }
+    switch.enabled
+}
+
+fn pc_offline_preview(env: &Environment) -> bool {
+    pc_offline_preview_supported(env) && pc_offline_preview_requested()
+}
+
+pub(crate) fn pc_offline_preview_supported(env: &Environment) -> bool {
+    cfg!(any(target_os = "windows", target_os = "macos", target_os = "linux"))
+        && env.bundle.bundle_identifier() == "com.ea.deadspace.bv"
+        && env.bundle.bundle_version() == "1.3.34"
+}
+
+fn schedule_preview_callback(env: &mut Environment, receiver: id, name: &str, argument: id) {
+    let selector = env.objc.register_host_selector(name.to_owned(), &mut env.mem);
+    if env.current_thread == 0 {
+        let _: () = msg![env; receiver performSelector:selector withObject:argument afterDelay:0.0_f64];
+    } else {
+        let _: () = msg![env;
+            receiver performSelectorOnMainThread:selector withObject:argument waitUntilDone:false];
+    }
+}
 
 /// Constants used by the StoreKit framework.
 ///
@@ -60,7 +124,6 @@ pub struct State {
 
 use crate::abi::{CallFromHost, GuestFunction};
 use crate::mem::MutPtr;
-use crate::Environment;
 
 /// Debug-only guest-to-guest recovery path for the three delisted Dead Space
 /// modules. The app's own `Settings::UnlockModule` + `Settings::Save` writers

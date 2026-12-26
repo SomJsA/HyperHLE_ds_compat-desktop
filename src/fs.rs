@@ -26,7 +26,10 @@
 //! See also [crate::paths], which has paths for host files used by touchHLE.
 
 mod bundle;
+mod ds_italian_panel;
 mod ds_resource_overlay;
+mod ds_settings_language;
+pub(crate) mod ds_chapter_layout;
 #[cfg(target_os = "windows")]
 mod ds_pc_weapon_layout;
 
@@ -56,19 +59,25 @@ enum FileLocation {
 }
 
 /// A bundled resource whose debug output never dumps its contents.
-#[derive(Clone, Copy)]
-pub struct EmbeddedFile(&'static [u8]);
+#[derive(Clone)]
+pub enum EmbeddedFile {
+    Static(&'static [u8]),
+    Owned(std::sync::Arc<[u8]>),
+}
 
 impl AsRef<[u8]> for EmbeddedFile {
     fn as_ref(&self) -> &[u8] {
-        self.0
+        match self {
+            Self::Static(bytes) => bytes,
+            Self::Owned(bytes) => bytes,
+        }
     }
 }
 
 impl std::fmt::Debug for EmbeddedFile {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EmbeddedFile")
-            .field("size", &self.0.len())
+            .field("size", &self.as_ref().len())
             .finish()
     }
 }
@@ -459,7 +468,10 @@ pub enum GuestFile {
 }
 
 impl GuestFile {
-    fn from_host_file(file: File) -> GuestFile {
+    fn from_readonly_host_file(file: File, path: &Path) -> GuestFile {
+        if let Some(bytes) = ds_settings_language::view(path) {
+            return GuestFile::EmbeddedFile(std::io::Cursor::new(EmbeddedFile::Owned(bytes.into())));
+        }
         GuestFile::File(file)
     }
 
@@ -797,6 +809,7 @@ impl Fs {
         let mut bundle_node = app_bundle.into_fs_node();
         if !read_only_mode {
             ds_resource_overlay::mount(&mut bundle_node, bundle_id);
+            ds_italian_panel::mount(&mut bundle_node, bundle_id);
             #[cfg(target_os = "windows")]
             ds_pc_weapon_layout::mount(&mut bundle_node, bundle_id);
         }
@@ -1068,7 +1081,7 @@ impl Fs {
                     fs::metadata(path).map(|meta| meta.len()).map_err(|_| ())
                 }
                 FileLocation::ResourceFilePath(_) => Ok(0),
-                FileLocation::EmbeddedFile(file) => Ok(file.0.len() as u64),
+                FileLocation::EmbeddedFile(file) => Ok(file.as_ref().len() as u64),
             },
             FsNode::Directory { writeable, .. } => {
                 if let Some(host_path) = writeable {
@@ -1173,7 +1186,7 @@ impl Fs {
             FsNode::File { location, .. } => match location {
                 FileLocation::Path(host_path) => {
                     let host_file = handle_open_err(File::open(host_path), host_path);
-                    Ok(GuestFile::from_host_file(host_file))
+                    Ok(GuestFile::from_readonly_host_file(host_file, host_path))
                 }
                 FileLocation::IpaFileRef(file) => Ok(GuestFile::from_ipa_file(file)),
                 FileLocation::ResourceFilePath(name) => {
@@ -1181,7 +1194,7 @@ impl Fs {
                     Ok(GuestFile::from_resource_file(resource_file))
                 }
                 FileLocation::EmbeddedFile(file) => {
-                    Ok(GuestFile::EmbeddedFile(std::io::Cursor::new(*file)))
+                    Ok(GuestFile::EmbeddedFile(std::io::Cursor::new(file.clone())))
                 }
             },
             FsNode::Directory { .. } => Err(()),
@@ -1308,6 +1321,9 @@ impl Fs {
                                     .open(host_path),
                                 host_path,
                             );
+                            if read && !write && !append {
+                                return Ok(GuestFile::from_readonly_host_file(file, host_path));
+                            }
                             return Ok(GuestFile::File(file));
                         }
                         FileLocation::IpaFileRef(file) => {
@@ -1322,7 +1338,7 @@ impl Fs {
                         }
                         FileLocation::EmbeddedFile(file) => {
                             assert!(!(writeable || append || write));
-                            return Ok(GuestFile::EmbeddedFile(std::io::Cursor::new(*file)));
+                            return Ok(GuestFile::EmbeddedFile(std::io::Cursor::new(file.clone())));
                         }
                     }
                 }

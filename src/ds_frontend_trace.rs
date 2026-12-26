@@ -6,6 +6,10 @@
 //! layout can be presented before the animator's first visible update.
 use crate::{abi::GuestFunction, cpu::Cpu, mem::{ConstVoidPtr, MutPtr}, Environment};
 
+mod language_table;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod option_saves;
+
 const BKPT: u32 = 0xe120_0070;
 const CURRENT_SITES: &[(u32, u32, &str)] = &[
     (0x001b_22d4, 0xe92d_40f0, "layout.begin"),
@@ -38,6 +42,9 @@ const IPAD1311_SITES: &[(u32, u32, &str)] = &[
 
 #[derive(Default)]
 pub(crate) struct State {
+    text_table: language_table::Cache,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    option_saves: option_saves::Batch,
     checked: bool,
     armed: bool,
     legacy_loading_draw: Option<u32>,
@@ -126,6 +133,59 @@ fn replace_loading_footer(env: &mut Environment) {
     echo!("[DSloadingUI] replaced native continue label at {site:#x}");
 }
 
+// Hook both the original call and its return. No recursive host guest
+// calls: misses branch to the original implementation with its real LR.
+fn prime_language_table(env: &mut Environment) {
+    if std::env::var("TOUCHHLE_DS_REUSE_TEXT_TABLE").as_deref() == Ok("0") {
+        return;
+    }
+    if !language_table::verified(&|a| word(env, a)) {
+        echo!("[DStextTable] original code not recognized, retaining guest loader");
+        return;
+    }
+    for pc in [language_table::LOAD, language_table::RETURN] {
+        env.mem.write(MutPtr::<u32>::from_bits(pc), BKPT);
+        env.cpu.invalidate_cache_range(pc, 4);
+    }
+    env.framework_state.opengles.ds_frontend_trace.text_table.armed = true;
+    echo!("[DStextTable] verified Options return and original text loader");
+}
+
+fn text_table_breakpoint(env: &mut Environment, pc: u32) {
+    let regs = *env.cpu.regs();
+    let sp = regs[Cpu::SP];
+    let thread = env.current_thread;
+    let mut state = std::mem::take(&mut env.framework_state.opengles.ds_frontend_trace.text_table);
+    let read = |a| word(env, a);
+    let target = if pc == language_table::LOAD {
+        let valid_args = regs[0] == regs[4] && sp.checked_add(0xb8) == Some(regs[1]);
+        let hit = valid_args && state.begin(&read, sp, regs[7], regs[0], thread);
+        if !valid_args {
+            state = language_table::Cache::default();
+            state.armed = true;
+        }
+        echo!("[DStextTable] frame={} action={} caller={:#x}",
+            crate::window::DS_FRAME_COUNTER.load(std::sync::atomic::Ordering::Relaxed),
+            if hit { "reuse" } else { "load" },
+            regs[7].checked_add(4).and_then(read).unwrap_or_default());
+        env.cpu.regs_mut()[Cpu::LR] = language_table::RETURN;
+        if hit { language_table::RETURN } else { language_table::FUNCTION }
+    } else {
+        if let Some((language, entries)) = state.finish(&read, sp, regs[4], thread) {
+            echo!("[DStextTable] live language={} entries={}",
+                std::str::from_utf8(&language).unwrap_or("?"), entries);
+        } else {
+            echo!("[DStextTable] no verified live table, retaining guest loader");
+        }
+        // LDR r1,[sp,#0xb8] at the continuation of LoadStringTable.
+        let r1 = env.mem.read(crate::mem::ConstPtr::<u32>::from_bits(sp.wrapping_add(0xb8)));
+        env.cpu.regs_mut()[1] = r1;
+        pc + 4
+    };
+    env.framework_state.opengles.ds_frontend_trace.text_table = state;
+    env.cpu.branch(GuestFunction::from_addr_and_thumb_flag(target, false));
+}
+
 pub(crate) fn prime(env: &mut Environment) {
     if !env.framework_state.opengles.ds_frontend_trace.checked {
         env.framework_state.opengles.ds_frontend_trace.checked = true;
@@ -157,19 +217,27 @@ pub(crate) fn prime(env: &mut Environment) {
         };
         let profile_sites = sites(binary);
         let current = binary == crate::ds_frontend_profile::Binary::Current134;
+        let offline_ui = crate::frameworks::store_kit::pc_offline_preview_requested()
+            && crate::frameworks::store_kit::pc_offline_preview_supported(env);
         let known = preflight(env, binary)
             && (!cfg!(target_os="windows") || !input_enabled || !current || crate::ds_frontend_controller::native_difficulty_verified(env))
-            && (!cfg!(target_os="windows") || !input_enabled || !current || crate::ds_frontend_controller::native_modal_verified(env));
+            && (!(cfg!(target_os="windows") || offline_ui) || !input_enabled || !current
+                || crate::ds_frontend_controller::native_modal_verified(env));
         if !known {
             echo!("[DSfrontend] unsupported binary; trace skipped");
             return;
+        }
+        if current {
+            prime_language_table(env);
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            option_saves::install(env);
         }
         if input_enabled {
             crate::ds_frontend_controller::activate();
             prime_widget_focus(env);
         }
         for &(a, _, event) in profile_sites {
-            if event == "widget.draw" && (!input_enabled || !cfg!(target_os = "windows")) {
+            if event == "widget.draw" && (!input_enabled || !(cfg!(target_os = "windows") || offline_ui)) {
                 continue;
             }
             if event == "loading.draw"
@@ -215,6 +283,12 @@ pub(crate) fn present(env: &mut Environment) {
         // and page requests here.
         crate::ds_frontend_controller::tick_native(env);
     }
+    let offline_ui = crate::frameworks::store_kit::pc_offline_preview_requested()
+        && crate::frameworks::store_kit::pc_offline_preview_supported(env);
+    if offline_ui || (cfg!(target_os = "windows") && !crate::ds_frontend_controller::enabled())
+    {
+        crate::ds_frontend_controller::tick_offline_store(env);
+    }
 }
 
 pub(crate) fn handle_breakpoint(env: &mut Environment) -> bool {
@@ -232,6 +306,15 @@ pub(crate) fn handle_breakpoint(env: &mut Environment) -> bool {
         return true;
     }
     if !state.armed { return false; }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Some(index) = state.option_saves.site(pc) {
+        option_saves::handle(env, pc, index);
+        return true;
+    }
+    if state.text_table.armed && matches!(pc, language_table::LOAD | language_table::RETURN) {
+        text_table_breakpoint(env, pc);
+        return true;
+    }
     let Some(binary) = crate::ds_frontend_profile::identify(env) else { return false; };
     let profile_sites = sites(binary);
     let Some(&(_, original, event)) = profile_sites.iter().find(|s| s.0 == pc) else { return false; };

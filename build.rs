@@ -128,6 +128,21 @@ pub fn main() {
         rerun_if_changed(&package_root.join("src/cpu/dynarmic_wrapper/pc_skin_math.cpp"));
     }
 
+    // Only the checked opt-in skinning hooks reference this leaf kernel.
+    let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap();
+    let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap();
+    if (os == "macos" && arch == "aarch64") || (os == "linux" && arch == "x86_64") {
+        let vectors = Path::new("src/ds_skin_vectors.cpp");
+        cc::Build::new()
+            .cpp(true)
+            .file(vectors)
+            .flag("-ffp-contract=off")
+            .flag("-fno-fast-math")
+            .flag("-frounding-math")
+            .compile("ds_skin_vectors");
+        rerun_if_changed(vectors);
+    }
+
     if std::env::var("CARGO_CFG_TARGET_OS").unwrap() == "windows" {
         // Rust removed link to advapi32 here https://github.com/rust-lang/rust/pull/138233
         // but sdl2 still depends on it

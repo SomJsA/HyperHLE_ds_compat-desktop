@@ -1,23 +1,23 @@
 //! Runtime switches for paired performance A/B tests.
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU16, Ordering};
 use std::sync::OnceLock;
 
 const AUTO: u8 = u8::MAX;
 static GPU_PRESENT_COPY: AtomicU8 = AtomicU8::new(AUTO);
 static TEXTURE_SYNC: AtomicU8 = AtomicU8::new(AUTO);
 static GPU_TEXT_OVERLAY: AtomicU8 = AtomicU8::new(AUTO);
-static FPS_LIMIT: AtomicU8 = AtomicU8::new(AUTO);
+static FPS_LIMIT: AtomicU16 = AtomicU16::new(u16::MAX);
 static READBACK_FINISH: AtomicU8 = AtomicU8::new(AUTO);
 
 pub(crate) fn fps_limit(configured: Option<f64>) -> Option<f64> {
     match FPS_LIMIT.load(Ordering::Relaxed) {
-        AUTO => configured,
+        u16::MAX => configured,
         0 => None,
         fps => Some(f64::from(fps)),
     }
 }
 
-pub(crate) fn set_fps_limit(fps: u8) {
+pub(crate) fn set_fps_limit(fps: u16) {
     FPS_LIMIT.store(fps, Ordering::Relaxed);
     echo!("[DSperfControl] fps_limit={fps} (0=off)");
 }

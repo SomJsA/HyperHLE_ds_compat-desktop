@@ -38,6 +38,7 @@ pub struct CaptureState {
     pub captured: bool,
     pub forced_off: bool,
     pub recapture_on_focus: bool,
+    pub capture_failed: bool,
 }
 
 impl CaptureState {
@@ -50,12 +51,19 @@ impl CaptureState {
         (wanted && !self.forced_off) != self.captured
     }
 
+    pub fn toggle_click_mode(&mut self) {
+        self.forced_off = !self.forced_off;
+        self.capture_failed = false;
+    }
+
     pub fn set(&mut self, wanted: bool, backend: &mut impl CaptureBackend) -> Result<(), String> {
         let wanted = wanted && !self.forced_off;
         let result = backend.set_relative(wanted);
         self.captured = wanted && result.is_ok();
+        if self.captured { self.capture_failed = false; }
         if wanted && result.is_err() {
             self.forced_off = true;
+            self.capture_failed = true;
             self.recapture_on_focus = false;
         }
         backend.show_cursor(!self.captured);
@@ -152,6 +160,7 @@ mod tests {
         assert!(state.set(true, &mut backend).is_err());
         assert!(!state.captured);
         assert!(state.forced_off);
+        assert!(state.capture_failed);
         assert!(!state.recapture_on_focus);
         assert!(
             !state.look_active(true, false),
@@ -174,7 +183,8 @@ mod tests {
             ..Default::default()
         };
         assert!(state.set(true, &mut backend).is_err());
-        state.forced_off = false; // F8 / explicit LOOK selection
+        state.toggle_click_mode(); // F8 / explicit LOOK selection
+        assert!(!state.capture_failed);
         backend.reject = false;
         assert!(state.should_change(true));
         state.set(true, &mut backend).unwrap();

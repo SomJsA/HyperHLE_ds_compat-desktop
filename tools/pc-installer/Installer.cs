@@ -33,23 +33,22 @@ namespace DeadSpaceInstaller
         private const string ProgramResource = "DeadSpaceInstaller.Program.zip";
         private const string UninstallerResource = "DeadSpaceInstaller.Uninstall.exe";
         private static string I(string value) { return InstallerLanguage.Translate(value); }
-        private const string ProductKey = @"Software\DeadSpaceLegacy\R15";
-        private const string UninstallKey =
-            @"Software\Microsoft\Windows\CurrentVersion\Uninstall\DeadSpaceLegacyR15";
-        private const string VersionFallback = "R15-unknown";
+        private const string ProductKey = DeadSpaceUi.ProductIdentity.RegistryProduct;
+        private const string UninstallKey = DeadSpaceUi.ProductIdentity.RegistryUninstall;
+        private const string VersionFallback = DeadSpaceUi.ProductIdentity.Version;
 
         internal static string DefaultProgramRoot()
         {
             return Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "Programs", "DeadSpaceLegacy");
+                "Programs", DeadSpaceUi.ProductIdentity.DirectoryName);
         }
 
         internal static string DefaultGameDataRoot()
         {
             return Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "DeadSpaceLegacy", "GameData");
+                DeadSpaceUi.ProductIdentity.DirectoryName, "GameData");
         }
 
         internal static string FindAdjacentResource()
@@ -182,7 +181,7 @@ namespace DeadSpaceInstaller
                 // when this resource generation already existed in the cache.
                 DeadSpaceResources.ResourceSelection.Configure(Path.Combine(options.ProgramRoot, "Defaults", "DeadSpace-Launcher.ini"), selected, options.InstallHdChinese ? options.HdTextLanguage : "native", true);
                 if (options.RegisterInstallation)
-                    DeadSpaceResources.ResourceSelection.Configure(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "DeadSpaceLegacy", "config", "pc", "DeadSpace-Launcher.ini"), selected, options.InstallHdChinese ? options.HdTextLanguage : "native", changed);
+                    DeadSpaceResources.ResourceSelection.Configure(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), DeadSpaceUi.ProductIdentity.DirectoryName, "config", "pc", "DeadSpace-Launcher.ini"), selected, options.InstallHdChinese ? options.HdTextLanguage : "native", changed);
                 progress(DeadSpaceResources.IpaProfiles.Inspect(Path.Combine(selected, "payload", "DeadSpace.ipa")).Describe(DeadSpaceUi.UiLanguage.English));
             }
             else
@@ -191,7 +190,7 @@ namespace DeadSpaceInstaller
                 string preservedLanguage = options.InstallHdChinese ? ExistingTextLanguage(options.HdTextLanguage) : "native";
                 DeadSpaceResources.ResourceSelection.Configure(Path.Combine(options.ProgramRoot, "Defaults", "DeadSpace-Launcher.ini"), previousResource, preservedLanguage, true);
                 if (options.RegisterInstallation)
-                    DeadSpaceResources.ResourceSelection.Configure(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "DeadSpaceLegacy", "config", "pc", "DeadSpace-Launcher.ini"), previousResource, preservedLanguage, false);
+                    DeadSpaceResources.ResourceSelection.Configure(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), DeadSpaceUi.ProductIdentity.DirectoryName, "config", "pc", "DeadSpace-Launcher.ini"), previousResource, preservedLanguage, false);
             }
 
             WriteInstallerState(options, launcher);
@@ -208,7 +207,7 @@ namespace DeadSpaceInstaller
 
         private static string ExistingTextLanguage(string fallback)
         {
-            string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "DeadSpaceLegacy", "config", "pc", "DeadSpace-Launcher.ini");
+            string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), DeadSpaceUi.ProductIdentity.DirectoryName, "config", "pc", "DeadSpace-Launcher.ini");
             try
             {
                 if (File.Exists(path))
@@ -378,6 +377,16 @@ namespace DeadSpaceInstaller
                 data.StartsWith(program, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException(
                     I("程序目录和 GameData 目录不能互相包含。"));
+#if R09_PRIVATE_CANDIDATE
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string stableProgram = Path.Combine(local, "Programs", "DeadSpaceLegacy") + Path.DirectorySeparatorChar;
+            string stableData = Path.Combine(local, "DeadSpaceLegacy") + Path.DirectorySeparatorChar;
+            if (program.StartsWith(stableProgram, StringComparison.OrdinalIgnoreCase) ||
+                data.StartsWith(stableData, StringComparison.OrdinalIgnoreCase) ||
+                (File.Exists(Path.Combine(options.ProgramRoot, "installer.json")) &&
+                 !File.Exists(Path.Combine(options.ProgramRoot, "r09-program-files.txt"))))
+                throw new InvalidOperationException("Choose an independent program and GameData directory for R0.9.");
+#endif
             string documents = Environment.GetFolderPath(
                 Environment.SpecialFolder.MyDocuments);
             if (!String.IsNullOrWhiteSpace(documents))
@@ -630,7 +639,7 @@ namespace DeadSpaceInstaller
             // --no-register is used for isolated compatibility installations.
             // Such an installation must not rewrite the real user's settings.
             if (updateUserConfiguration)
-                files.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "DeadSpaceLegacy", "config", "pc", "DeadSpace-Launcher.ini"));
+                files.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), DeadSpaceUi.ProductIdentity.DirectoryName, "config", "pc", "DeadSpace-Launcher.ini"));
             foreach (string path in files)
             {
                 if (!File.Exists(path)) continue;
@@ -667,7 +676,7 @@ namespace DeadSpaceInstaller
                 if (String.IsNullOrWhiteSpace(directory))
                     throw new IOException(I("Windows 未提供快捷方式目录。"));
                 Directory.CreateDirectory(directory);
-                string path = Path.Combine(directory, "DEAD SPACE MOBILE.lnk");
+                string path = Path.Combine(directory, DeadSpaceUi.ProductIdentity.Shortcut);
                 Type shellType = Type.GetTypeFromProgID("WScript.Shell");
                 if (shellType == null)
                     throw new InvalidOperationException(I("WScript.Shell 不可用。"));
@@ -702,7 +711,7 @@ namespace DeadSpaceInstaller
                     BindingFlags.SetProperty,
                     null,
                     shortcut,
-                    new object[] { "DEAD SPACE MOBILE R2" });
+                    new object[] { DeadSpaceUi.ProductIdentity.DisplayName });
                 shortcutType.InvokeMember(
                     "Save", BindingFlags.InvokeMethod, null, shortcut, null);
                 RemoveLegacyShortcut(directory, launcher);
@@ -740,7 +749,7 @@ namespace DeadSpaceInstaller
             }
             using (RegistryKey key = Registry.CurrentUser.CreateSubKey(UninstallKey))
             {
-                key.SetValue("DisplayName", "DEAD SPACE MOBILE R2");
+                key.SetValue("DisplayName", DeadSpaceUi.ProductIdentity.DisplayName);
                 key.SetValue("DisplayVersion", version);
                 key.SetValue("Publisher", "SomJs");
                 key.SetValue("InstallLocation", options.ProgramRoot);

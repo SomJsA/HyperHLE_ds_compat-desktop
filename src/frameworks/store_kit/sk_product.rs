@@ -5,12 +5,13 @@
  */
 //! StoreKit product/request stubs for the delisted Dead Space IAPs.
 
-use crate::frameworks::foundation::{ns_string, NSInteger};
+use crate::frameworks::foundation::{ns_string, NSInteger, NSUInteger};
 use crate::objc::{
-    autorelease, id, msg, msg_class, nil, objc_classes, release, ClassExports, HostObject,
+    autorelease, id, msg, msg_class, nil, objc_classes, release, retain, ClassExports, HostObject,
     NSZonePtr,
 };
 use crate::Environment;
+use super::{pc_offline_preview, schedule_preview_callback};
 
 #[derive(Default)]
 struct SKProductHostObject {
@@ -25,8 +26,42 @@ impl HostObject for SKProductHostObject {}
 struct SKProductsRequestHostObject {
     delegate: id,
     product_identifiers: id,
+    preview: PreviewRequest,
 }
 impl HostObject for SKProductsRequestHostObject {}
+
+#[derive(Default, PartialEq, Eq)]
+enum PreviewRequest {
+    #[default]
+    Idle,
+    Pending,
+    Delivering,
+    Cancelled,
+}
+
+impl PreviewRequest {
+    fn start(&mut self) -> bool {
+        if *self != Self::Idle {
+            return false;
+        }
+        *self = Self::Pending;
+        true
+    }
+
+    fn begin_delivery(&mut self) -> bool {
+        if *self == Self::Pending {
+            *self = Self::Delivering;
+            true
+        } else {
+            *self = Self::Idle;
+            false
+        }
+    }
+
+    fn end_delivery(&mut self) -> bool {
+        std::mem::take(self) == Self::Delivering
+    }
+}
 
 #[derive(Default)]
 struct SKProductsResponseHostObject {
@@ -53,6 +88,7 @@ fn make_fake_product(
     let title = ns_string::get_static_str(env, title);
     let description = ns_string::get_static_str(env, description);
     let price: id = msg_class![env; NSNumber numberWithDouble:price];
+    retain(env, price);
     {
         let host = env.objc.borrow_mut::<SKProductHostObject>(product);
         host.product_identifier = product_identifier;
@@ -63,37 +99,37 @@ fn make_fake_product(
     autorelease(env, product)
 }
 
+const CATALOGUE: &[(&str, &str, &str)] = &[
+    ("com.ea.mtx.827261", "武器输出模块", "永久性提高游戏过程中对敌方造成的伤害。"),
+    ("com.ea.mtx.827281", "护甲完整性模块", "永久性减轻游戏过程中遭受的任何伤害。"),
+    ("com.ea.mtx.827285", "信用点激增", "启用这项升级并在游戏过程中依靠打倒敌人获取更多分数。"),
+];
+
 fn make_fake_products(env: &mut Environment) -> id {
     let products: id = msg_class![env; NSMutableArray new];
     if fake_products_enabled() {
-        // Dead Space 1.3.34's three non-consumable IAPs. The app maps the
-        // product identifiers to the Settings module names attack/defense/loot.
-        let product = make_fake_product(
-            env,
-            "com.ea.mtx.827261",
-            "武器输出模块",
-            "永久性提高游戏过程中对敌方造成的伤害。",
-            12.0,
-        );
-        let _: () = msg![env; products addObject:product];
-        let product = make_fake_product(
-            env,
-            "com.ea.mtx.827281",
-            "护甲完整性模块",
-            "永久性减轻游戏过程中遭受的任何伤害。",
-            12.0,
-        );
-        let _: () = msg![env; products addObject:product];
-        let product = make_fake_product(
-            env,
-            "com.ea.mtx.827285",
-            "信用点激增",
-            "启用这项升级并在游戏过程中依靠打倒敌人获取更多分数。",
-            12.0,
-        );
-        let _: () = msg![env; products addObject:product];
+        for &(identifier, title, description) in CATALOGUE {
+            let product = make_fake_product(env, identifier, title, description, 12.0);
+            let _: () = msg![env; products addObject:product];
+        }
     }
     products
+}
+
+fn deliver_products(env: &mut Environment, request: id, delegate: id, products: id, invalid: id) {
+    let response: id = msg_class![env; SKProductsResponse new];
+    {
+        let host = env.objc.borrow_mut::<SKProductsResponseHostObject>(response);
+        host.products = products;
+        host.invalid_product_identifiers = invalid;
+    }
+    let sel = env.objc.register_host_selector(
+        "productsRequest:didReceiveResponse:".to_string(), &mut env.mem);
+    let responds: bool = msg![env; delegate respondsToSelector:sel];
+    if responds {
+        let _: () = msg![env; delegate productsRequest:request didReceiveResponse:response];
+    }
+    autorelease(env, response);
 }
 
 pub const CLASSES: ClassExports = objc_classes! {
@@ -202,15 +238,18 @@ pub const CLASSES: ClassExports = objc_classes! {
     let host_object = Box::new(SKProductsRequestHostObject {
         delegate: nil,
         product_identifiers: nil,
+        preview: PreviewRequest::Idle,
     });
     env.objc.alloc_object(this, host_object, &mut env.mem)
 }
 
 - (id)initWithProductIdentifiers:(id)identifiers { // NSSet*
-    {
-        let host = env.objc.borrow_mut::<SKProductsRequestHostObject>(this);
-        host.product_identifiers = identifiers;
-    }
+    retain(env, identifiers);
+    let old = std::mem::replace(
+        &mut env.objc.borrow_mut::<SKProductsRequestHostObject>(this).product_identifiers,
+        identifiers,
+    );
+    release(env, old);
     this
 }
 
@@ -220,34 +259,67 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (())start {
+    if pc_offline_preview(env) {
+        let started = env.objc.borrow_mut::<SKProductsRequestHostObject>(this).preview.start();
+        if started {
+            schedule_preview_callback(env, this, "touchhleDeliverOfflineCatalogue", nil);
+        }
+        return;
+    }
     let delegate = env.objc.borrow::<SKProductsRequestHostObject>(this).delegate;
     if delegate == nil {
         return;
     }
     let products = make_fake_products(env);
-    let response: id = msg_class![env; SKProductsResponse alloc];
-    let response: id = msg![env; response init];
-    let invalid_product_identifiers: id = msg_class![env; NSArray array];
-    {
-        let host = env.objc.borrow_mut::<SKProductsResponseHostObject>(response);
-        host.products = products;
-        host.invalid_product_identifiers = invalid_product_identifiers;
+    let invalid: id = msg_class![env; NSArray new];
+    deliver_products(env, this, delegate, products, invalid);
+}
+
+- (())touchhleDeliverOfflineCatalogue {
+    let (delegate, requested) = {
+        let request = env.objc.borrow_mut::<SKProductsRequestHostObject>(this);
+        if !request.preview.begin_delivery() { return; }
+        if request.delegate == nil {
+            request.preview.end_delivery();
+            return;
+        }
+        (request.delegate, request.product_identifiers)
+    };
+    retain(env, delegate);
+    let requested: id = msg![env; requested allObjects];
+    let count: NSUInteger = msg![env; requested count];
+    let products: id = msg_class![env; NSMutableArray new];
+    let invalid: id = msg_class![env; NSMutableArray new];
+    for index in 0..count {
+        let identifier: id = msg![env; requested objectAtIndex:index];
+        let value = ns_string::to_rust_string(env, identifier);
+        if let Some(&(key, title, description)) = CATALOGUE.iter().find(|entry| entry.0 == value.as_ref()) {
+            let product = make_fake_product(env, key, title, description, 12.0);
+            let _: () = msg![env; products addObject:product];
+        } else {
+            let _: () = msg![env; invalid addObject:identifier];
+        }
     }
-    let sel = env.objc.register_host_selector(
-        "productsRequest:didReceiveResponse:".to_string(),
-        &mut env.mem,
-    );
-    let responds: bool = msg![env; delegate respondsToSelector:sel];
-    if responds {
-        () = msg![env; delegate productsRequest:this didReceiveResponse:response];
+    let matched: NSUInteger = msg![env; products count];
+    log!("[DSOfflineStore] catalogue requested={count} available={matched}");
+    deliver_products(env, this, delegate, products, invalid);
+    let request = env.objc.borrow_mut::<SKProductsRequestHostObject>(this);
+    if request.preview.end_delivery() && request.delegate == delegate {
+        let selector = env.objc.register_host_selector("requestDidFinish:".to_owned(), &mut env.mem);
+        let responds: bool = msg![env; delegate respondsToSelector:selector];
+        if responds { let _: () = msg![env; delegate requestDidFinish:this]; }
     }
-    autorelease(env, response);
+    release(env, delegate);
 }
 
 - (())cancel {
+    let state = &mut env.objc.borrow_mut::<SKProductsRequestHostObject>(this).preview;
+    if *state != PreviewRequest::Idle { *state = PreviewRequest::Cancelled; }
 }
 
 - (())dealloc {
+    let identifiers = env.objc.borrow::<SKProductsRequestHostObject>(this).product_identifiers;
+    release(env, identifiers);
     env.objc.dealloc_object(this, &mut env.mem)
 }
 
@@ -255,3 +327,31 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 };
 
+#[cfg(test)]
+mod tests {
+    use super::PreviewRequest;
+
+    #[test]
+    fn catalogue_has_one_pending_delivery_and_one_completion() {
+        let mut state = PreviewRequest::default();
+        assert!(state.start());
+        assert!(!state.start());
+        assert!(state.begin_delivery());
+        assert!(!state.start());
+        assert!(state.end_delivery());
+        assert!(!state.end_delivery());
+        assert!(state.start());
+    }
+
+    #[test]
+    fn catalogue_can_be_cancelled_before_or_during_delivery() {
+        let mut state = PreviewRequest::default();
+        assert!(state.start());
+        state = PreviewRequest::Cancelled;
+        assert!(!state.begin_delivery());
+        assert!(state.start());
+        assert!(state.begin_delivery());
+        state = PreviewRequest::Cancelled;
+        assert!(!state.end_delivery());
+    }
+}

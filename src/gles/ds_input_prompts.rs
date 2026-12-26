@@ -10,6 +10,9 @@ const ATLAS_EN: &[u8] = include_bytes!("../../tools/pc-runtime/assets/input-prom
 const EN_SIZE: (u32, u32) = (512, 436);
 
 fn english_ui() -> bool {
+    if let Ok(language) = std::env::var("TOUCHHLE_DS_TEXT_LANGUAGE") {
+        return !language.to_ascii_lowercase().starts_with("zh");
+    }
     std::env::var("TOUCHHLE_DS_UI_LANGUAGE")
         .map(|value| value.to_ascii_lowercase().starts_with("en"))
         .unwrap_or(false)
@@ -48,6 +51,7 @@ impl Icon {
             Self::X => [8., 120., 96., 96.],
             Self::Arrows => [120., 120., 192., 128.],
             Self::Dpad => [320., 120., 96., 96.],
+            Self::Select if english => [232., 264., 154., 60.],
             Self::Select => [420., 142., 88., 60.],
             Self::Delete => [8., 264., 96., 96.],
             Self::Start => [120., 264., 96., 64.],
@@ -195,6 +199,38 @@ fn image(sheet: &'static [u8], size: (u32, u32)) -> Result<Image, String> {
     Image::from_bytes(sheet)
 }
 
+// Rasterize once on texture creation. The old English sheet still contains
+// “选择” at the Chinese UVs. Leave both the key sprites and Chinese UVs alone.
+fn write_select_label(sheet: &mut Image) {
+    use rusttype::{point, Font, Scale};
+    let font = Font::try_from_bytes(include_bytes!(
+        "../../touchHLE_fonts/LiberationSans-Regular.ttf"
+    ))
+    .expect("bundled prompt font");
+    let [x, y, w, h] = Icon::Select.pixels(true).map(|v| v as usize);
+    let stride = sheet.dimensions().0 as usize * 4;
+    let pixels = sheet.pixels_mut();
+    let start = (y * stride) + x * 4;
+    for row in 0..h {
+        let at = start + row * stride;
+        pixels[at..at + w * 4].fill(0);
+    }
+    for glyph in font.layout("Select", Scale::uniform(58.), point(4., 48.)) {
+        if let Some(bounds) = glyph.pixel_bounding_box() {
+            glyph.draw(|gx, gy, coverage| {
+                let col = (bounds.min.x + gx as i32) as usize;
+                let row = (bounds.min.y + gy as i32) as usize;
+                if col < w && row < h {
+                    let at = start + row * stride + col * 4;
+                    // GL_ONE blending expects premultiplied RGBA.
+                    let rgba = [183., 237., 243., 255.].map(|c| (c * coverage).round() as u8);
+                    pixels[at..at + 4].copy_from_slice(&rgba);
+                }
+            });
+        }
+    }
+}
+
 /// Existing present callers restore guest GL state. Atlas names are never
 /// shared across unshared contexts and disappear when their context is freed.
 pub(super) unsafe fn draw(gles: &mut dyn GLES) {
@@ -217,7 +253,7 @@ pub(super) unsafe fn draw(gles: &mut dyn GLES) {
     let texture = if let Some(texture) = cached {
         texture
     } else {
-        let image = match image(sheet_bytes, sheet_size) {
+        let mut image = match image(sheet_bytes, sheet_size) {
             Ok(image) => image,
             Err(error) => {
                 echo!("[DSinput-atlas] decode failed: {error}");
@@ -226,6 +262,9 @@ pub(super) unsafe fn draw(gles: &mut dyn GLES) {
                 return;
             }
         };
+        if sheet_size == EN_SIZE {
+            write_select_label(&mut image);
+        }
         let mut texture = 0;
         gles.GenTextures(1, &mut texture);
         gles.BindTexture(gl::TEXTURE_2D, texture);
@@ -282,6 +321,24 @@ pub(super) unsafe fn draw(gles: &mut dyn GLES) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn translated_select_only_changes_its_own_rectangle() {
+        let mut image = Image::from_bytes(ATLAS_EN).unwrap();
+        assert_eq!(image.dimensions(), EN_SIZE);
+        let before = image.pixels().to_vec();
+        write_select_label(&mut image);
+        let [left, top, width, height] = Icon::Select.pixels(true).map(|n| n as usize);
+        let stride = EN_SIZE.0 as usize;
+        let mut painted = 0;
+        for (i, (old, new)) in before.chunks_exact(4).zip(image.pixels().chunks_exact(4)).enumerate() {
+            if (left..left + width).contains(&(i % stride)) && (top..top + height).contains(&(i / stride)) {
+                if new[3] != 0 { painted += 1; }
+            } else {
+                assert_eq!(old, new);
+            }
+        }
+        assert!(painted > 100);
+    }
     #[test]
     fn embedded_atlas_and_sprite_coordinates_agree() {
         let image = Image::from_bytes(ATLAS).unwrap();

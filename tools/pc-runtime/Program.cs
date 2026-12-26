@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -528,7 +528,7 @@ namespace DeadSpaceBootstrap
             // upgrades and rollbacks never rewrite the installed package.
             string stateRoot = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "DeadSpaceLegacy");
+                DeadSpaceUi.ProductIdentity.DirectoryName);
             Directory.CreateDirectory(stateRoot);
             string skinTrigger = Path.Combine(stateRoot, "all-pending-skin.trigger");
             string transformTrigger = Path.Combine(stateRoot, "all-pending-transform.trigger");

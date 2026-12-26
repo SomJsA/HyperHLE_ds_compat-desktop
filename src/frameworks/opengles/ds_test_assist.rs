@@ -444,7 +444,7 @@ pub(crate) fn observe(env: &mut Environment) {
     }
     if state == 9 || state == 10 {
         if env.framework_state.opengles.ds_test_assist.auto_qte {
-            if let Some(_result) = super::ds_try_current_prompt_gesture(env) {
+            if let Some(_result) = super::ds_try_current_prompt_gesture(env, false) {
                 env.framework_state.opengles.ds_test_assist.qte += 1;
             }
         }

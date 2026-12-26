@@ -30,7 +30,9 @@ pub enum Command {
     PerfGpuCopy(bool),
     PerfTextOverlay(bool),
     PerfReadbackFinish(bool),
-    PerfFpsLimit(u8),
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    FrameDump,
+    PerfFpsLimit(u16),
     PerfTextureSync(String),
     PerfSkinHost(bool),
     PerfSkinInput(bool),
@@ -166,9 +168,11 @@ impl Inbox {
             "perf" if args == ["readback-finish", "on"] => Command::PerfReadbackFinish(true),
             "perf" if args == ["readback-finish", "off"] => Command::PerfReadbackFinish(false),
             "perf" if args == ["fps-limit", "off"] => Command::PerfFpsLimit(0),
-            "perf" if args == ["fps-limit", "30"] => Command::PerfFpsLimit(30),
-            "perf" if args == ["fps-limit", "60"] => Command::PerfFpsLimit(60),
-            "perf" if args == ["fps-limit", "70"] => Command::PerfFpsLimit(70),
+            "perf" if args.len() == 2 && args[0] == "fps-limit"
+                && ["30", "60", "70", "90", "120", "144", "165", "240", "360", "480", "540"].contains(&args[1]) =>
+                Command::PerfFpsLimit(args[1].parse::<u16>().unwrap()),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            "frame-dump" if args.is_empty() => Command::FrameDump,
             "perf" if args.len() == 2
                 && args[0] == "tex-sync"
                 && ["finish", "flush", "off"].contains(&args[1]) =>
@@ -310,6 +314,11 @@ mod tests {
         assert!(i.accept("19 perf fps-limit -1").is_err());
         assert!(i.accept("20 perf fps-limit nan").is_err());
         assert_eq!(i.accept("21 perf fps-limit 70").unwrap(),Some((21,Command::PerfFpsLimit(70))));
+        assert_eq!(i.accept("22 perf fps-limit 360").unwrap(), Some((22, Command::PerfFpsLimit(360))));
+        assert_eq!(i.accept("23 perf fps-limit 540").unwrap(), Some((23, Command::PerfFpsLimit(540))));
+        assert!(i.accept("24 perf fps-limit 65535").is_err());
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        assert_eq!(i.accept("25 frame-dump").unwrap(), Some((25, Command::FrameDump)));
     }
 
     #[test]

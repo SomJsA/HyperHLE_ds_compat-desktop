@@ -38,7 +38,12 @@ mod ds_linux_quit;
 const DS_GAMEPAD_START_HOLD: Duration = Duration::from_millis(650);
 
 pub(crate) static DS_HUD_COMMANDS: std::sync::Mutex<VecDeque<ds_hud_commands::HudCommand>> = std::sync::Mutex::new(VecDeque::new());
-fn ds_native_hud_enabled() -> bool { std::env::var("TOUCHHLE_DS_NATIVE_HUD").as_deref() == Ok("1") }
+fn ds_native_hud_enabled() -> bool {
+    match std::env::var("TOUCHHLE_DS_NATIVE_HUD") {
+        Err(std::env::VarError::NotPresent) => ds_verified_desktop_controls(),
+        requested => requested.as_deref() == Ok("1"),
+    }
+}
 fn ds_queue_hud(command: ds_hud_commands::HudCommand) {
     let mut queue = DS_HUD_COMMANDS.lock().unwrap();
     ds_weapon_input::enqueue(&mut queue,command);
@@ -53,7 +58,7 @@ pub(crate) fn ds_take_hud_command()->Option<ds_hud_commands::HudCommand> {
     ds_weapon_input::pop(&mut queue,&mut DS_WEAPON_COOLDOWN.lock().unwrap(),ds_weapon_ms())
 }
 
-fn ds_input_trace_enabled() -> bool {
+pub(crate) fn ds_input_trace_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var_os("TOUCHHLE_DS_INPUT_TRACE").is_some())
 }
@@ -70,6 +75,8 @@ mod ds_test_pad;
 
 #[path="ds_fire_control.rs"]
 pub(crate) mod ds_fire_control;
+#[path = "ds_pc_combat_input.rs"]
+pub(crate) mod ds_pc_combat_input;
 pub(crate) fn ds_pad_mode_toggle()->bool {std::env::var("TOUCHHLE_DS_CONTROLLER_FIRE_MODE").as_deref()!=Ok("split")}
 pub(crate) fn ds_keyboard_alt_hold()->bool {std::env::var("TOUCHHLE_DS_KEYBOARD_ALT_MODE").as_deref()!=Ok("toggle")}
 
@@ -172,6 +179,7 @@ use crate::image::Image;
 use crate::matrix::Matrix;
 use crate::options::Options;
 use crate::Environment;
+pub(crate) mod pad_feedback;
 use sdl2::mouse::MouseButton;
 use sdl2::pixels::PixelFormatEnum;
 use sdl2::surface::Surface;
@@ -833,6 +841,10 @@ pub(crate) fn ds_monitor_frame_stats() -> [f64; 6] {
 /// (door / console / kinesis prompt) is located and a tap is queued at it.
 pub static DS_EKEY_INTERACT: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+pub(crate) static DS_PAD_SHOULDER: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+pub(crate) static DS_PAD_INTERACT_REQUEST: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 /// Data-coordinate replacement for the E key's colour-blob ring scan.
 /// `TOUCHHLE_DS_PROMPT_UV="tex,u0,u1,v0,v1"` makes the draw tracer record where
 /// that prompt sprite was drawn (see `ds_set_prompt_xy`); the E key then taps
@@ -1030,23 +1042,45 @@ fn macro_key_matches(name: &str, k: sdl2::keyboard::Keycode) -> bool {
 /// is disabled so the two do not fight. Unset = original behaviour.
 pub(crate) fn ds_native_inputs() -> bool {
     let requested = std::env::var("TOUCHHLE_DS_NATIVE_INPUTS");
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     if matches!(&requested, Err(std::env::VarError::NotPresent)) {
-        return DS_LINUX_NATIVE_INPUTS_DEFAULT.load(std::sync::atomic::Ordering::Relaxed);
+        return DS_DESKTOP_NATIVE_INPUTS_DEFAULT.load(std::sync::atomic::Ordering::Relaxed);
     }
     requested.as_deref() == Ok("1")
 }
 
-#[cfg(target_os = "linux")]
-static DS_LINUX_NATIVE_INPUTS_DEFAULT: std::sync::atomic::AtomicBool =
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+static DS_DESKTOP_NATIVE_INPUTS_DEFAULT: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-#[cfg(target_os = "linux")]
-pub(crate) fn ds_set_linux_native_inputs_default(enabled: bool) {
-    DS_LINUX_NATIVE_INPUTS_DEFAULT.store(enabled, std::sync::atomic::Ordering::Relaxed);
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn ds_set_desktop_native_inputs_default(enabled: bool) {
+    DS_DESKTOP_NATIVE_INPUTS_DEFAULT.store(enabled, std::sync::atomic::Ordering::Relaxed);
     if enabled && std::env::var_os("TOUCHHLE_DS_NATIVE_INPUTS").is_none() {
-        echo!("[DSinput] using native inputs by default for verified Linux 1.3.34");
+        echo!("[DSinput] using native inputs by default for verified {} 1.3.34", std::env::consts::OS);
     }
+}
+
+pub(crate) fn ds_verified_desktop_controls() -> bool {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if DS_DESKTOP_NATIVE_INPUTS_DEFAULT.load(std::sync::atomic::Ordering::Relaxed) {
+        return ds_native_inputs();
+    }
+    false
+}
+
+pub(crate) fn ds_independent_combat_enabled() -> bool {
+    ds_verified_desktop_controls()
+}
+
+pub(crate) fn ds_desktop_input_summary() -> String {
+    let look = match ds_look_mode() {
+        DsLookMode::Off => "off",
+        DsLookMode::Always => "all",
+        DsLookMode::WhileAiming => "aim",
+    };
+    format!("native_movement={} native_hud={} mouse_look={look} mouse_aim={} mouse_invert={:?}",
+        ds_native_inputs(), ds_native_hud_enabled(), ds_aim_point().is_some(), ds_look_invert())
 }
 pub(crate) fn ds_native_pointer_enabled() -> bool {
     cfg!(target_os="windows") && ds_native_inputs()
@@ -1080,7 +1114,10 @@ fn ds_release_key_enabled(key: &str) -> bool {
 }
 
 fn ds_aim_point() -> Option<(f32, f32)> {
-    let s = std::env::var("TOUCHHLE_DS_AIM_XY").ok()?;
+    let s = match std::env::var("TOUCHHLE_DS_AIM_XY") {
+        Err(std::env::VarError::NotPresent) if ds_verified_desktop_controls() => return Some((360.0, 200.0)),
+        requested => requested.ok()?,
+    };
     let (a, b) = s.split_once(',')?;
     let ax = a.trim().parse::<f32>().ok()?;
     let ay = b.trim().parse::<f32>().ok()?;
@@ -1121,6 +1158,7 @@ fn ds_look_mode() -> DsLookMode {
             "aim" | "aiming" => DsLookMode::WhileAiming,
             _ => DsLookMode::Always,
         },
+        Err(std::env::VarError::NotPresent) if ds_verified_desktop_controls() => DsLookMode::Always,
         Err(_) => DsLookMode::Off,
     }
 }
@@ -1176,7 +1214,7 @@ fn ds_look_gain() -> f32 {
 /// `both`. Users can select `none`, `x` or `y` for other layouts.
 fn ds_look_invert() -> (f32, f32) {
     let setting = std::env::var("TOUCHHLE_DS_MOUSE_LOOK_INVERT")
-        .unwrap_or_else(|_| "both".to_string())
+        .unwrap_or_else(|_| if ds_verified_desktop_controls() { "none".into() } else { "both".into() })
         .trim()
         .to_ascii_lowercase();
     match setting.as_str() {
@@ -1334,6 +1372,7 @@ pub struct Window {
     /// legacy scale-derived window size.
     windowed_output_size: Option<(u32, u32)>,
     host_screen_size: Option<(u32, u32)>,
+    desktop_canvas: Option<crate::ds_desktop_display::Canvas>,
     internal_gl_ins: Option<Box<dyn GLESContext>>,
     pub(crate) internal_present_state: std::rc::Rc<std::cell::RefCell<crate::gles::present::PresentState>>,
     splash_image: Option<Image>,
@@ -1343,6 +1382,7 @@ pub struct Window {
     device_orientation: DeviceOrientation,
     controller_ctx: sdl2::GameControllerSubsystem,
     controllers: Vec<sdl2::controller::GameController>,
+    pad_feedback: pad_feedback::Feedback,
     dpad_state: DpadState,
     stick_active: bool,
     controller_lt_down: bool,
@@ -1357,6 +1397,7 @@ pub struct Window {
     ds_ui_key_held: std::collections::HashSet<sdl2::keyboard::Keycode>,
     ds_ui_capture_previous: bool,
     ds_test_pad: Option<ds_test_pad::TestPad>,
+    ds_offline_sticks: HashMap<u32, crate::ds_offline_station::Stick>,
     /// Keyboard-driven virtual stick (WASD / arrow keys). Games that only
     /// understand a virtual analogue stick (Dead Space) are otherwise
     /// unplayable without a gamepad.
@@ -1389,6 +1430,8 @@ pub struct Window {
     /// walking after the player lets go (measured 2026-10-10: no input at all
     /// and the camera still advanced through the door, mean|diff| 57 over 10 s).
     mouse_left_button: ds_mouse_capture::LeftButton,
+    ds_combat_input: ds_pc_combat_input::State,
+    ds_combat_dispatching: bool,
     ds_native_input_tick: Instant,
     ds_diag_native_stick: Option<(f32,f32)>,
     ds_diag_native_look: (f32,f32),
@@ -1467,7 +1510,7 @@ pub struct Window {
 // for an explicit private control-inbox test; ordinary launches are unchanged.
 pub(crate) fn ds_background_test() -> bool {
     static ENABLED:std::sync::OnceLock<bool>=std::sync::OnceLock::new();
-    *ENABLED.get_or_init(||cfg!(target_os="windows")
+    *ENABLED.get_or_init(||cfg!(any(target_os="windows", target_os="linux", target_os="macos"))
         && std::env::var("TOUCHHLE_DS_BACKGROUND_TEST").as_deref()==Ok("1")
         && std::env::var_os("TOUCHHLE_DS_CONTROL_INBOX").is_some())
 }
@@ -1563,6 +1606,8 @@ impl Window {
                     Command::TestPadAxis(name,value)=>self.ds_test_pad_input(&name,None,Some(value)),
                     Command::Cancel=>self.ds_cancel_inputs(),
                     Command::Mark=>DS_MARK.store(true,Relaxed),
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    Command::FrameDump => { crate::ds_frame_dump::trigger(); }
                     Command::ReportProblem=>crate::ds_diagnostics::mark_problem(),
                     Command::Probe=>{DS_PROBE.store(true,Relaxed);DS_MARK.store(true,Relaxed);},
                     Command::TestAssist(enabled)=>{
@@ -1710,8 +1755,29 @@ impl Window {
         let background=ds_background_test();
         let ui_capture = crate::ds_frontend_controller::capture_menu()
             || crate::ds_frontend_controller::capture_scene_dialog();
-        let blocked=(!background && (!focused || self.ds_capture_suspended || self.ds_mouse_capture.forced_off || self.ds_alt_released || self.ds_gamepad_cursor_mode))
+        let click_mode_blocks_movement = self.ds_mouse_capture.forced_off
+            && !(ds_verified_desktop_controls() && self.ds_mouse_capture.capture_failed);
+        let blocked=(!background && (!focused || self.ds_capture_suspended || click_mode_blocks_movement || self.ds_alt_released || self.ds_gamepad_cursor_mode))
             || ui_capture;
+        if ds_input_trace_enabled() {
+            use std::sync::atomic::{AtomicU16, Ordering::Relaxed};
+            static STATE: AtomicU16 = AtomicU16::new(u16::MAX);
+            use ds_gamepad_bindings::InputMode;
+            let input_mode = match ds_input_mode() {
+                InputMode::Auto => "auto",
+                InputMode::Keyboard => "keyboard",
+                InputMode::Gamepad => "gamepad",
+            };
+            let flags = [focused, blocked, ui_capture, background, self.ds_mouse_capture.forced_off,
+                self.ds_capture_suspended, self.ds_alt_released, self.ds_gamepad_cursor_mode,
+                self.ds_mouse_capture.captured, self.ds_mouse_capture.capture_failed]
+                .into_iter().enumerate().fold(0, |bits, (i, value)| bits | (u16::from(value) << i));
+            if STATE.swap(flags, Relaxed) != flags {
+                echo!("[DSinputReport] focused={focused} blocked={blocked} ui_capture={ui_capture} background={background} input_mode={input_mode} forced_off={} suspended={} alt_released={} gamepad_cursor={} mouse_captured={} capture_failed={}",
+                    self.ds_mouse_capture.forced_off, self.ds_capture_suspended, self.ds_alt_released, self.ds_gamepad_cursor_mode,
+                    self.ds_mouse_capture.captured, self.ds_mouse_capture.capture_failed);
+            }
+        }
         let test_pad = self.ds_test_pad.as_ref().map(|pad| pad.instance);
         let sample_controller = (!background || test_pad.is_some())
             && ds_input_mode() != ds_gamepad_bindings::InputMode::Keyboard;
@@ -1720,7 +1786,9 @@ impl Window {
             let gain: f32=std::env::var("TOUCHHLE_DS_KEY_STICK_GAIN").ok().and_then(|v|v.parse().ok()).unwrap_or(2.0);
             if self.key_stick != (0.0,0.0) {x=self.key_stick.0*gain;y=self.key_stick.1*gain;}
             else if sample_controller {
-                let (sx,sy,_)=self.get_controller_stick(options,true);x=sx;y=sy;
+                if !self.ds_offline_sticks.values().any(crate::ds_offline_station::Stick::owns_stick) {
+                    let (sx,sy,_)=self.get_controller_stick(options,true);x=sx;y=sy;
+                }
                 if self.dpad_state.left || self.dpad_state.right || self.dpad_state.up || self.dpad_state.down {
                     (x,y)=self.pad_directions.vector();
                 }
@@ -1754,6 +1822,15 @@ impl Window {
         self.ds_look_accum=(0.0,0.0);self.controller_look_pending=false;
     }
 
+    pub(crate) fn ds_consume_jump_chord(&mut self, valid: bool) {
+        self.pad_weapons.cancel_hold(0);
+        if valid {
+            self.ds_start_zero_g_jump("LT+DPadUp");
+        } else {
+            echo!("[DSjump] LT+DPadUp: zero-G without a valid landing target");
+        }
+    }
+
     fn ds_start_zero_g_jump(&mut self, source: &str) {
         self.ds_shake_start = Some(std::time::Instant::now());
         echo!(
@@ -1766,7 +1843,8 @@ impl Window {
         );
     }
 
-    fn ds_controller_lt_pressed(&self) -> bool {
+    fn ds_controller_lt_pressed(&mut self) -> bool {
+        if ds_verified_desktop_controls() { return self.ds_sample_controller_lt(); }
         self.controller_lt_down
             || self
                 .controllers
@@ -1774,15 +1852,44 @@ impl Window {
                 .any(|controller| controller.axis(sdl2::controller::Axis::TriggerLeft) > 16000)
     }
 
+    fn ds_sample_controller_lt(&mut self) -> bool {
+        if !ds_verified_desktop_controls() {
+            return self.controllers.iter().any(|controller|
+                controller.axis(sdl2::controller::Axis::TriggerLeft) > 16000);
+        }
+        let background = ds_background_test();
+        let focused = unsafe { sdl2_sys::SDL_GetKeyboardFocus() == self.window.raw() };
+        if (!background && (!focused || self.ds_capture_suspended || self.ds_alt_released
+            || (self.ds_mouse_capture.forced_off && !self.ds_mouse_capture.capture_failed)))
+            || self.ds_gamepad_cursor_mode
+            || ds_input_mode() == ds_gamepad_bindings::InputMode::Keyboard
+        {
+            return false;
+        }
+        let menu = crate::ds_frontend_controller::offline_store_owns_triggers();
+        let mut pressed = false;
+        for controller in &self.controllers {
+            let which = controller.instance_id();
+            if background && !self.ds_test_pad.as_ref().is_some_and(|pad| pad.instance == which) {
+                continue;
+            }
+            let value = controller.axis(sdl2::controller::Axis::TriggerLeft);
+            if (menu || self.ds_offline_sticks.contains_key(&which))
+                && self.ds_offline_sticks.entry(which).or_default().blocks_trigger(false, value, menu)
+            {
+                continue;
+            }
+            pressed |= value > 16_000;
+        }
+        pressed
+    }
+
     /// Refresh the physical LT level once per input turn. Native control/QTE
     /// can consume the SDL axis edge, leaving the old logical aim latch set;
     /// sampling the controller itself makes release-after-control authoritative
     /// instead of restoring aim merely because it was active before the grab.
     fn ds_refresh_controller_lt_state(&mut self) {
-        let physical = self
-            .controllers
-            .iter()
-            .any(|controller| controller.axis(sdl2::controller::Axis::TriggerLeft) > 16000);
+        let physical = self.ds_sample_controller_lt();
         if physical {
             self.controller_lt_physical_down = true;
             DS_CONTROLLER_LT_HELD.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -2001,11 +2108,30 @@ impl Window {
         // that here.
         let device_family = options.device_family.unwrap_or(DeviceFamily::iPhone);
         let device_orientation = options.initial_orientation;
-        let output_size = ds_output_size();
-        let requested_window_mode = match ds_window_mode() {
+        let output_size = ds_output_size().or_else(|| {
+            if !options.desktop_r7 {
+                return None;
+            }
+            let bounds = video_ctx.display_usable_bounds(0).or_else(|_| video_ctx.display_bounds(0)).ok()?;
+            Some(crate::ds_desktop_display::smart_window(bounds.size()))
+        });
+        let mut requested_window_mode = match ds_window_mode() {
             DsWindowMode::Windowed if options.fullscreen => DsWindowMode::Borderless,
             mode => mode,
         };
+        if options.desktop_r7 && requested_window_mode == DsWindowMode::Exclusive {
+            let supported = output_size.is_some_and(|(width, height)| {
+                (0..video_ctx.num_display_modes(0).unwrap_or(0)).any(|index| {
+                    video_ctx.display_mode(0, index).is_ok_and(|mode| {
+                        (mode.w as u32, mode.h as u32) == (width, height)
+                    })
+                })
+            });
+            if !supported {
+                log!("[DSdesktopR7] unsupported exclusive output, using the requested window size");
+                requested_window_mode = DsWindowMode::Windowed;
+            }
+        }
         let fullscreen = requested_window_mode != DsWindowMode::Windowed;
         let portrait_screen_size =
             host_screen_size.unwrap_or_else(|| device_family.portrait_size());
@@ -2049,10 +2175,17 @@ impl Window {
             );
         }
 
+        let make_window = |width, height| {
+            let mut builder = video_ctx.window(title, width, height);
+            if options.desktop_r7 {
+                builder.allow_highdpi();
+            }
+            builder
+        };
         let mut window = if ds_background_test() {
             let (width,height)=output_size.unwrap_or((960,640));
             // Create hidden from the outset: neither show nor acquire focus.
-            video_ctx.window(title,width,height).hidden().opengl().build().unwrap()
+            make_window(width,height).hidden().opengl().build().unwrap()
         } else if Self::rotatable_fullscreen() {
             // Without this, SDL will force fullscreen mode to be portrait.
             set_sdl2_orientation(device_orientation);
@@ -2067,8 +2200,7 @@ impl Window {
             window
         } else if requested_window_mode == DsWindowMode::Borderless {
             let (width, height) = video_ctx.display_bounds(0).unwrap().size();
-            let window = video_ctx
-                .window(title, width, height)
+            let window = make_window(width, height)
                 .fullscreen_desktop()
                 .opengl()
                 .build()
@@ -2077,8 +2209,7 @@ impl Window {
         } else if requested_window_mode == DsWindowMode::Exclusive {
             let (width, height) =
                 output_size.unwrap_or_else(|| video_ctx.display_bounds(0).unwrap().size());
-            let window = video_ctx
-                .window(title, width, height)
+            let window = make_window(width, height)
                 .fullscreen()
                 .opengl()
                 .build()
@@ -2092,14 +2223,28 @@ impl Window {
                     present_scale,
                 )
             });
-            let window = video_ctx
-                .window(title, width, height)
+            let window = make_window(width, height)
                 .position_centered()
                 .opengl()
                 .build()
                 .unwrap();
             window
         };
+
+        let desktop_canvas = if options.desktop_r7 {
+            let custom_scale = std::env::var("TOUCHHLE_DS_DESKTOP_SCALE").ok()
+                .and_then(|value| value.parse().ok());
+            crate::ds_desktop_display::Canvas::from_drawable(window.drawable_size(), custom_scale)
+        } else {
+            None
+        };
+        let scale_hack = desktop_canvas.map_or(scale_hack, |canvas| canvas.scale);
+        if let Some(canvas) = desktop_canvas {
+            let (window_width, window_height) = window.size();
+            let (width, height) = window.drawable_size();
+            log!("[DSdesktopR7] window={}x{} drawable={}x{} guest={}x{} scale={}",
+                window_width, window_height, width, height, canvas.points.0, canvas.points.1, canvas.scale);
+        }
 
         if env::consts::OS == "android" {
             // Sanity check
@@ -2158,6 +2303,7 @@ impl Window {
             present_scale,
             windowed_output_size: output_size,
             host_screen_size,
+            desktop_canvas,
             internal_gl_ins: None,
             internal_present_state: Default::default(),
             splash_image,
@@ -2166,6 +2312,7 @@ impl Window {
             device_orientation,
             controller_ctx,
             controllers: Vec::new(),
+            pad_feedback: pad_feedback::Feedback::new(),
             ds_held_touches: ds_held_inputs::HeldTouches::new(),
             dpad_state: DpadState {
                 left: false,
@@ -2184,6 +2331,7 @@ impl Window {
             ds_ui_key_held: std::collections::HashSet::new(),
             ds_ui_capture_previous: false,
             ds_test_pad: None,
+            ds_offline_sticks: HashMap::new(),
             key_stick: (0.0, 0.0),
             key_directions: ds_pc_input::HeldDirections::new(),
             pad_directions: ds_pc_input::HeldDirections::new(),
@@ -2198,6 +2346,8 @@ impl Window {
             ds_menu_pointer_tick: Instant::now(),
             ds_pointer_moved_at: None,
             mouse_left_button: ds_mouse_capture::LeftButton::default(),
+            ds_combat_input: ds_pc_combat_input::State::default(),
+            ds_combat_dispatching: false,
             ds_native_input_tick: Instant::now(),
             ds_diag_native_stick: None,
             ds_diag_native_look: (0.0,0.0),
@@ -2467,7 +2617,8 @@ impl Window {
             let mouse_want = if self.ds_mouse_capture.forced_off
                 || crate::ds_frontend_controller::capture_menu()
                 || crate::ds_frontend_controller::capture_scene_dialog()
-                || (ds_native_pointer_enabled() && !DS_GAMEPLAY_ACTIVE.load(std::sync::atomic::Ordering::Relaxed))
+                || ((ds_native_pointer_enabled() || ds_verified_desktop_controls())
+                    && !DS_GAMEPLAY_ACTIVE.load(std::sync::atomic::Ordering::Relaxed))
                 || self.ds_capture_suspended
                 || self.mouse_left_button.pointer_drag()
                 || self.ds_alt_released
@@ -2755,10 +2906,11 @@ impl Window {
         if ui_capture&&!self.ds_ui_capture_previous {self.ds_cancel_inputs_for_ui();}
         if !ui_capture&&self.ds_ui_capture_previous {self.ds_reconcile_aim_after_ui();}
         self.ds_ui_capture_previous=ui_capture;
+        self.ds_rearm_combat_buttons();
         if ui_capture || self.ds_capture_suspended || self.ds_gamepad_cursor_mode || !ds_native_hud_enabled() {
             self.pad_weapons.clear();
         } else if let Some(command)=self.pad_weapons.tick(ds_weapon_ms()) {ds_queue_hud(command);}
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let mut handled_quit = false;
         while self.enable_event_polling {
             use sdl2::event::Event as E;
@@ -2811,6 +2963,22 @@ impl Window {
                     E::ControllerButtonUp { button, .. } => {
                         echo!("[DSinputTrace] pad UP raw={:?}", button)
                     }
+                    E::ControllerAxisMotion { axis, value, timestamp, .. } => {
+                        use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+                        static LAST_AXIS: AtomicU32 = AtomicU32::new(0);
+                        if timestamp.wrapping_sub(LAST_AXIS.load(Relaxed)) >= 250 {
+                            LAST_AXIS.store(*timestamp, Relaxed);
+                            echo!("[DSinputTrace] pad axis={axis:?} value={value}");
+                        }
+                    }
+                    E::MouseMotion { xrel, yrel, timestamp, .. } if *xrel != 0 || *yrel != 0 => {
+                        use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+                        static LAST_MOTION: AtomicU32 = AtomicU32::new(0);
+                        if timestamp.wrapping_sub(LAST_MOTION.load(Relaxed)) >= 250 {
+                            LAST_MOTION.store(*timestamp, Relaxed);
+                            echo!("[DSinputTrace] mouse motion relative=({xrel},{yrel})");
+                        }
+                    }
                     E::MouseButtonDown { mouse_btn, x, y, .. } => echo!(
                         "[DSinputTrace] mouse DOWN button={:?} at=({}, {})",
                         mouse_btn, x, y
@@ -2829,6 +2997,40 @@ impl Window {
                 }
             }
 
+            // Cocoa can deliver Command down/up without a FocusLost event.
+            // Handle its release before the suspended-input filter, and keep
+            // macOS shortcuts from also reaching gameplay as ordinary keys.
+            #[cfg(target_os = "macos")]
+            if ds_verified_desktop_controls() {
+                use sdl2::keyboard::{Keycode as K, Mod};
+                match &event {
+                    E::KeyDown { keycode: Some(K::LGui | K::RGui), repeat: false, .. } => {
+                        self.ds_cancel_inputs();
+                        self.ds_capture_suspended = true;
+                        self.ds_set_mouse_capture(false, "Command held");
+                        continue;
+                    }
+                    E::KeyUp { keycode: Some(K::LGui | K::RGui), keymod, .. } => {
+                        if !keymod.intersects(Mod::LGUIMOD | Mod::RGUIMOD)
+                            && unsafe { sdl2_sys::SDL_GetKeyboardFocus() == self.window.raw() }
+                        {
+                            self.ds_capture_suspended = false;
+                        }
+                        continue;
+                    }
+                    E::KeyDown { keymod, .. } | E::KeyUp { keymod, .. }
+                        if keymod.intersects(Mod::LGUIMOD | Mod::RGUIMOD) => continue,
+                    _ => {}
+                }
+            }
+
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            if matches!(event, E::KeyDown { keycode: Some(sdl2::keyboard::Keycode::F10), repeat: false, .. })
+                && !self.ds_capture_suspended && crate::ds_frame_dump::trigger()
+            {
+                continue;
+            }
+
             if !cfg!(target_os = "android") {
                 use ds_gamepad_bindings::InputMode;
                 let gamepad = matches!(event, E::ControllerButtonDown { .. } | E::ControllerButtonUp { .. } | E::ControllerAxisMotion { .. });
@@ -2841,6 +3043,7 @@ impl Window {
                 if ((gamepad || keyboard_mouse) && self.ds_capture_suspended && !test_pad)
                     || (!frontend_active && gamepad && ds_input_mode() == InputMode::Keyboard)
                     || (!frontend_active && keyboard_mouse && !diagnostic && ds_input_mode() == InputMode::Gamepad) { continue; }
+                self.pad_feedback.observe(&event, &mut self.controllers);
                 match event {
                     E::KeyDown{..}|E::MouseButtonDown{..}|E::MouseWheel{..}=>crate::ds_frontend_controller::note_input(true),
                     E::MouseMotion{xrel,yrel,..} if xrel.abs()>2||yrel.abs()>2=>crate::ds_frontend_controller::note_input(true),
@@ -2887,9 +3090,6 @@ impl Window {
                     // Win/Alt-Tab must go through the game's own HUD pause
                     // handler before gameplay input is cleared. The request
                     // is state-gated and coalesced by the frontend controller.
-                    if crate::ds_frontend_controller::request_native_pause() {
-                        echo!("[DSfocus] focus lost -> native pause queued");
-                    }
                     // Win/Alt-Tab temporarily releases the mouse. If capture was
                     // active, remember it and restore it automatically on focus
                     // return; an explicit F8/right-click click mode stays off.
@@ -2898,6 +3098,9 @@ impl Window {
                     self.ds_alt_released = false;
                     self.ds_capture_suspended = true;
                     self.ds_cancel_inputs();
+                    if crate::ds_frontend_controller::request_native_pause() {
+                        echo!("[DSfocus] focus lost -> native pause queued");
+                    }
                     if self.controller_lt_down {
                         crate::window::DS_AIM_REQUEST
                             .store(0, std::sync::atomic::Ordering::Relaxed);
@@ -2969,7 +3172,7 @@ impl Window {
                     mouse_btn: MouseButton::Right,
                     ..
                 } => {
-                    if !ds_look_capture_switch_armed() {
+                    if ds_aim_point().is_none() && !ds_look_capture_switch_armed() {
                         let (x, y) = transform_virt_accel_coords(self, (x, y));
                         self.virtual_accelerometer_last = Some((x, y, false));
                     }
@@ -3144,17 +3347,18 @@ impl Window {
                     continue;
                 }
                 E::Quit { .. } => {
-                    // The X11 close path can enqueue paired quit events.
-                    // A cancelled request must not open a second prompt.
-                    #[cfg(target_os = "linux")]
+                    // A native window-close request can enqueue paired quit
+                    // events. Keep one prompt for the current event batch.
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     if std::mem::replace(&mut handled_quit, true) {
                         continue;
                     }
                     if !self.ds_confirm_quit() {
                         continue;
                     }
-                    if cfg!(target_os = "linux") {
-                        // Native UIKit exit callbacks can poll again during shutdown.
+                    if cfg!(any(target_os = "linux", target_os = "macos")) {
+                        // Stop host polling before native UIKit shutdown callbacks
+                        // can reenter it. Keep the normal guest exit event.
                         self.enable_event_polling = false;
                         self.event_queue.push_back(Event::Quit);
                         return;
@@ -3167,12 +3371,20 @@ impl Window {
                     mouse_btn: MouseButton::Left,
                     ..
                 } => {
-                    let released = self.ds_mouse_capture.forced_off || self.ds_capture_suspended || self.ds_alt_released || self.ds_gamepad_cursor_mode;
-                    let gameplay = !released && !crate::ds_frontend_controller::capture_menu()
-                        && !crate::ds_frontend_controller::capture_scene_dialog()
-                        && (self.ds_mouse_capture.captured || DS_AIM_ACTIVE.load(std::sync::atomic::Ordering::Relaxed));
+                    let gameplay = self.ds_mouse_gameplay();
+                    if !gameplay && self.desktop_canvas.is_some() {
+                        let (x, y) = self.desktop_mouse_coords((x as f32, y as f32));
+                        let (vx, vy, width, height) = self.viewport();
+                        if x < vx as f32 || x >= (vx + width) as f32 || y < vy as f32 || y >= (vy + height) as f32 {
+                            continue;
+                        }
+                    }
                     match self.mouse_left_button.down((x as f32, y as f32), ds_aim_point(), gameplay) {
                         ds_mouse_capture::LeftPress::Fire((ax, ay)) => {
+                            if ds_independent_combat_enabled() {
+                                self.ds_combat_edge(ds_pc_combat_input::Button::MouseLeft, true);
+                                continue;
+                            }
                             if ds_native_inputs() {
                                 DS_MOUSE_KINESIS_LAUNCH_REQUEST
                                     .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -3184,7 +3396,7 @@ impl Window {
                             Event::TouchesDown(HashMap::from([(FingerId::MouseFire, coords)]))
                         }
                         ds_mouse_capture::LeftPress::Pointer(point) => {
-                            let coords = transform_input_coords(self, point, false);
+                            let coords = transform_input_coords(self, self.desktop_mouse_coords(point), false);
                             echo!("[DSmouse] down win=({},{}) -> touch=({:.1},{:.1}) viewport={:?}", x, y, coords.0, coords.1, self.viewport());
                             Event::TouchesDown(HashMap::from([(FingerId::Mouse, coords)]))
                         }
@@ -3200,24 +3412,37 @@ impl Window {
                 }
                 E::MouseMotion { x, y, mousestate, .. }
                     if mousestate.left() && self.mouse_left_button.pointer_drag() => {
-                    let coords = transform_input_coords(self, (x as f32, y as f32), false);
+                    let coords = transform_input_coords(self, self.desktop_mouse_coords((x as f32, y as f32)), false);
                     Event::TouchesMove(HashMap::from([(FingerId::Mouse, coords)]))
                 }
                 E::MouseButtonUp { x, y, mouse_btn: MouseButton::Left, .. } => {
                     match self.mouse_left_button.up() {
                         Some(ds_mouse_capture::LeftPress::Fire(point)) => {
+                            if ds_independent_combat_enabled() {
+                                self.ds_combat_edge(ds_pc_combat_input::Button::MouseLeft, false);
+                                continue;
+                            }
                             if ds_native_inputs() {ds_fire_control::enqueue(ds_fire_control::Input::Release(ds_fire_control::Source::Mouse));continue;}
                             let coords = transform_input_coords(self, point, true);
                             Event::TouchesUp(HashMap::from([(FingerId::MouseFire, coords)]))
                         }
                         Some(ds_mouse_capture::LeftPress::Pointer(point)) => {
                             // Origin-relative stick release must use the Down point.
-                            let coords = transform_input_coords(self, point, false);
+                            let coords = transform_input_coords(self, self.desktop_mouse_coords(point), false);
                             echo!("[DSmouse] up win=({},{}) -> release at down=({:.0},{:.0}) touch=({:.1},{:.1})", x, y, point.0, point.1, coords.0, coords.1);
                             Event::TouchesUp(HashMap::from([(FingerId::Mouse, coords)]))
                         }
                         None => continue, // focus cancellation already released it
                     }
+                }
+                E::MouseButtonDown { mouse_btn: MouseButton::Middle, .. }
+                | E::MouseButtonUp { mouse_btn: MouseButton::Middle, .. }
+                    if ds_independent_combat_enabled() => {
+                    let down = matches!(event, E::MouseButtonDown { .. });
+                    if !down || self.ds_mouse_gameplay() {
+                        self.ds_combat_edge(ds_pc_combat_input::Button::MouseMiddle, down);
+                    }
+                    continue;
                 }
                 E::MouseButtonDown {
                     mouse_btn: MouseButton::Right,
@@ -3230,7 +3455,7 @@ impl Window {
                     // asked for a switch instead of an invisible trap; right
                     // button is that switch whenever mouse look is on and it is
                     // not already taken by PC-style aiming.
-                    self.ds_mouse_capture.forced_off = !self.ds_mouse_capture.forced_off;
+                    self.ds_mouse_capture.toggle_click_mode();
                     if self.ds_mouse_capture.forced_off { self.ds_cancel_inputs(); }
                     echo!(
                         "[DSlook] right-click -> {} mode ({})",
@@ -3252,6 +3477,10 @@ impl Window {
                     timestamp,
                     ..
                 } if ds_aim_point().is_some() && !self.ds_mouse_capture.forced_off
+                    && (!ds_verified_desktop_controls()
+                        || (DS_GAMEPLAY_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
+                            && !crate::ds_frontend_controller::capture_menu()
+                            && !crate::ds_frontend_controller::capture_scene_dialog()))
                     && !self.ds_capture_suspended && !self.ds_alt_released && !self.ds_gamepad_cursor_mode => {
                     self.ds_mouse_right_down = true;
                     if !self.ds_right_press_gate.accepts(timestamp) {
@@ -3283,6 +3512,7 @@ impl Window {
                     continue;
                 }
                 E::ControllerDeviceRemoved { which, .. } => {
+                    self.ds_offline_sticks.remove(&which);
                     self.controller_removed(which);
                     continue;
                 }
@@ -3457,7 +3687,11 @@ impl Window {
                         use sdl2::controller::Button as B;
                         let direction=match button {B::DPadUp=>Some(0),B::DPadRight=>Some(1),B::DPadDown=>Some(2),B::DPadLeft=>Some(3),_=>None};
                         if let Some(direction)=direction {
-                            if let Some(command)=self.pad_weapons.update(direction,semantic_down,ds_weapon_ms()) {ds_queue_hud(command);}
+                            if let Some(command) = self.pad_weapons.update(direction, semantic_down, ds_weapon_ms()) {
+                                // Preserve the source of this one edge until the guest can check gravity.
+                                let chord = direction == 0 && ds_independent_combat_enabled() && self.ds_controller_lt_pressed();
+                                ds_queue_hud(if chord { ds_hud_commands::HudCommand::AimUp } else { command });
+                            }
                             continue;
                         }
                     }
@@ -3468,8 +3702,12 @@ impl Window {
                         let handled = match button {
                             crate::options::Button::A => {
                                 if semantic_down {
-                                    crate::window::DS_EKEY_INTERACT
-                                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                                    let request = if ds_independent_combat_enabled() {
+                                        &DS_PAD_INTERACT_REQUEST
+                                    } else {
+                                        &DS_EKEY_INTERACT
+                                    };
+                                    request.store(true, std::sync::atomic::Ordering::Relaxed);
                                     echo!("[DSpad] A -> interact/QTE");
                                 }
                                 true
@@ -3502,15 +3740,22 @@ impl Window {
                             }
                             crate::options::Button::LeftShoulder => {
                                 if semantic_down {
-                                    crate::window::DS_CONTEXT_COMBAT_REQUEST
-                                        .store(true, std::sync::atomic::Ordering::Relaxed);
-                                    echo!("[DSpad] LB -> melee/stomp by HUD selection");
+                                    if ds_independent_combat_enabled() {
+                                        DS_PAD_SHOULDER.store(true, std::sync::atomic::Ordering::Relaxed);
+                                        echo!("[DSpad] LB -> interact/QTE");
+                                    } else {
+                                        DS_CONTEXT_COMBAT_REQUEST.store(true, std::sync::atomic::Ordering::Relaxed);
+                                        echo!("[DSpad] LB -> melee/stomp by HUD selection");
+                                    }
                                 }
                                 true
                             }
                             crate::options::Button::RightShoulder => {
                                 use ds_fire_control::{Input,Source};
-                                if ds_pad_mode_toggle() {
+                                if ds_independent_combat_enabled() {
+                                    self.controller_rb_down = semantic_down;
+                                    self.ds_combat_edge(ds_pc_combat_input::Button::Primary, semantic_down);
+                                } else if ds_pad_mode_toggle() {
                                     if semantic_down {ds_fire_control::enqueue(Input::Toggle);echo!("[DSpad] RB -> select mode only");}
                                 } else if semantic_down && (self.controller_lt_down || (ds_aim_toggle("CONTROLLER")&&DS_AIM_ACTIVE.load(std::sync::atomic::Ordering::Relaxed))) {
                                     self.controller_rb_down=true;ds_fire_control::enqueue(Input::Fire(Source::Primary,Some(false)));
@@ -3841,7 +4086,39 @@ impl Window {
                         continue;
                     }
                 }
-                E::ControllerAxisMotion { axis, value, .. } => {
+                E::ControllerAxisMotion { which, axis, value, .. } => {
+                    use sdl2::controller::Axis;
+                    if matches!(axis, Axis::TriggerLeft | Axis::TriggerRight) {
+                        let menu = crate::ds_frontend_controller::offline_store_owns_triggers();
+                        if (menu || self.ds_offline_sticks.contains_key(&which))
+                            && self.ds_offline_sticks.entry(which).or_default()
+                                .blocks_trigger(axis == Axis::TriggerRight, value, menu)
+                        {
+                            if self.controller_rt_down || self.controller_rb_down {
+                                DS_FIRE_RELEASE_REQUEST.store(true, std::sync::atomic::Ordering::Relaxed);
+                            }
+                            self.controller_lt_physical_down = false;
+                            self.controller_lt_down = false;
+                            self.controller_rt_down = false;
+                            self.controller_rb_down = false;
+                            self.ds_aim_active = false;
+                            crate::window::DS_AIM_REQUEST.store(0, std::sync::atomic::Ordering::Relaxed);
+                            DS_CONTROLLER_LT_HELD.store(false, std::sync::atomic::Ordering::Relaxed);
+                            continue;
+                        }
+                    }
+                    if matches!(axis, Axis::LeftX | Axis::LeftY)
+                        && (self.ds_offline_sticks.contains_key(&which)
+                            || crate::frameworks::store_kit::pc_offline_preview_requested())
+                    {
+                        let menu = crate::ds_frontend_controller::capture_menu()
+                            && crate::ds_offline_station::view().is_some();
+                        let stick = self.ds_offline_sticks.entry(which).or_default();
+                        if let Some(action) = stick.update(axis == Axis::LeftY, value, menu) {
+                            crate::ds_frontend_controller::queue_menu_action(action);
+                        }
+                        if menu || stick.owns_stick() { continue; }
+                    }
                     let scene_dialog = crate::ds_frontend_controller::capture_scene_dialog();
                     controller_updated = true;
                     let norm = (value as f32 / 32768.0).clamp(-1.0, 1.0);
@@ -3916,6 +4193,10 @@ impl Window {
                         }
                         if value > 16000 && !self.controller_rt_down {
                             self.controller_rt_down = true;
+                            if ds_independent_combat_enabled() {
+                                self.ds_combat_edge(ds_pc_combat_input::Button::TriggerRight, true);
+                                continue;
+                            }
                             DS_RT_KINESIS_LAUNCH_REQUEST.store(true, std::sync::atomic::Ordering::Relaxed);
                             if self.controller_lt_down || (ds_aim_toggle("CONTROLLER") && DS_AIM_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)) {
                                 ds_fire_control::enqueue(ds_fire_control::Input::Fire(ds_fire_control::Source::Secondary,
@@ -3926,6 +4207,10 @@ impl Window {
                             }
                         } else if value < 6000 && self.controller_rt_down {
                             self.controller_rt_down = false;
+                            if ds_independent_combat_enabled() {
+                                self.ds_combat_edge(ds_pc_combat_input::Button::TriggerRight, false);
+                                continue;
+                            }
                             ds_fire_control::enqueue(ds_fire_control::Input::Release(ds_fire_control::Source::Secondary));
                             echo!("[DSpad] RT up");
                         }
@@ -4104,7 +4389,7 @@ impl Window {
                     // F8 is the always-available look/click mode switch (the
                     // right mouse button does it too, unless PC-style aiming or
                     // `TOUCHHLE_DS_MOUSE_LOOK_RMB=0` claims it).
-                    self.ds_mouse_capture.forced_off = !self.ds_mouse_capture.forced_off;
+                    self.ds_mouse_capture.toggle_click_mode();
                     if self.ds_mouse_capture.forced_off { self.ds_cancel_inputs(); }
                     echo!(
                         "[DSlook] F8 -> {} mode ({})",
@@ -4603,9 +4888,31 @@ impl Window {
     }
 
     pub fn pop_event(&mut self) -> Option<Event> {
-        let event = self.high_priority_event
-            .take()
-            .or_else(|| self.event_queue.pop_front());
+        let event = loop {
+            let Some(mut event) = self.high_priority_event.take().or_else(|| self.event_queue.pop_front()) else {
+                break None;
+            };
+            if !crate::ds_offline_station::filter_touch(&mut event, |(mut x, mut y)| {
+                let (width, height) = self.size_unrotated_unscaled();
+                if let Ok(offset) = std::env::var("TOUCHHLE_HITTEST_X_OFFSET") {
+                    x -= offset.parse::<f32>().unwrap_or(0.);
+                }
+                if let Ok(offset) = std::env::var("TOUCHHLE_HITTEST_Y_OFFSET") {
+                    y -= offset.parse::<f32>().unwrap_or(0.);
+                }
+                let point = [x / width as f32 - 0.5, y / height as f32 - 0.5];
+                let [x, y] = if std::env::var_os("TOUCHHLE_DISABLE_PRESENT_ROTATION").is_some()
+                    || std::env::var_os("TOUCHHLE_DISABLE_TOUCH_ROTATION").is_some()
+                {
+                    point
+                } else {
+                    self.rotation_matrix().transform(point)
+                };
+                ((x + 0.5) * 480., (y + 0.5) * 320.)
+            }) {
+                break Some(event);
+            }
+        };
         match &event {
             Some(Event::TouchesDown(touches)) => self.ds_held_touches.down(touches),
             Some(Event::TouchesMove(touches)) => self.ds_held_touches.moved(touches),
@@ -4615,8 +4922,73 @@ impl Window {
         event
     }
 
+    fn ds_mouse_gameplay(&self) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        !(self.ds_mouse_capture.forced_off || self.ds_capture_suspended
+            || self.ds_alt_released || self.ds_gamepad_cursor_mode)
+            && !crate::ds_frontend_controller::capture_menu()
+            && !crate::ds_frontend_controller::capture_scene_dialog()
+            && crate::ds_offline_station::view().is_none()
+            && (!ds_verified_desktop_controls() || DS_GAMEPLAY_ACTIVE.load(Relaxed))
+            && (self.ds_mouse_capture.captured || DS_AIM_ACTIVE.load(Relaxed))
+    }
+
+    fn ds_combat_edge(&mut self, button: ds_pc_combat_input::Button, down: bool) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let aiming = DS_AIM_ACTIVE.load(Relaxed);
+        let aim_on_press = match DS_AIM_REQUEST.load(Relaxed) {
+            0 => false,
+            1 => true,
+            2 => !aiming,
+            _ => aiming,
+        };
+        self.ds_combat_input.edge(button, down, aim_on_press);
+    }
+
+    fn ds_rearm_combat_buttons(&mut self) {
+        use ds_pc_combat_input::Button;
+        if !self.ds_combat_input.awaiting_neutral() || !ds_independent_combat_enabled() {
+            return;
+        }
+        let mouse = self.event_pump.mouse_state();
+        let primary = ds_remap_pad(sdl2::controller::Button::RightShoulder, true);
+        let buttons = [
+            (Button::MouseLeft, !mouse.left()),
+            (Button::MouseMiddle, !mouse.middle()),
+            (Button::Primary, self.controllers.iter().all(|pad| !pad.button(primary))),
+            (Button::TriggerRight, self.controllers.iter().all(
+                |pad| pad.axis(sdl2::controller::Axis::TriggerRight) < 6000)),
+        ];
+        for (button, neutral) in buttons {
+            self.ds_combat_input.rearm_if_neutral(button, neutral);
+        }
+    }
+
+    pub(crate) fn ds_has_combat_edges(&self) -> bool {
+        self.ds_combat_input.has_edges()
+    }
+
+    pub(crate) fn ds_begin_combat_dispatch(&mut self) -> bool {
+        if self.ds_combat_dispatching || !self.ds_has_combat_edges() {
+            return false;
+        }
+        self.ds_combat_dispatching = true;
+        true
+    }
+
+    pub(crate) fn ds_end_combat_dispatch(&mut self) {
+        self.ds_combat_dispatching = false;
+    }
+
+    pub(crate) fn ds_next_combat_action(&mut self, context: ds_pc_combat_input::Context)
+        -> Option<(ds_pc_combat_input::Button, Option<ds_pc_combat_input::Action>)> {
+        self.ds_combat_input.next_action(context, ds_pad_mode_toggle())
+    }
+
     /// Cancel queued synthetic work and release touches already sent to UIKit.
     pub(crate) fn ds_cancel_inputs(&mut self) {
+        crate::ds_offline_station::cancel_pending_input();
+        self.ds_combat_input.cancel();
         self.ds_script.clear();
         self.event_queue.retain(|event| !matches!(event, Event::TouchesDown(_) | Event::TouchesMove(_) | Event::TouchesUp(_) | Event::TouchesCancelled(_)));
         // Keep these tracked until TouchesUp is delivered: a second cancellation
@@ -4644,6 +5016,7 @@ impl Window {
         self.ds_mouse_right_down = false;
         self.controller_lt_physical_down = false;
         self.ds_e_held = false;
+        DS_EKEY_HOLD.store(false, std::sync::atomic::Ordering::Relaxed);
         self.ds_space_held=false;
         ds_fire_control::enqueue(ds_fire_control::Input::Cancel);
         self.ds_ui_key_held.clear();
@@ -4660,6 +5033,9 @@ impl Window {
         DS_FIRE_RELEASE_REQUEST.store(true, Relaxed);
         DS_FIRE_MODE_REQUEST.store(0, Relaxed);
         DS_CONTEXT_COMBAT_REQUEST.store(false, Relaxed);
+        DS_PAD_INTERACT_REQUEST.store(false, Relaxed);
+        DS_PAD_SHOULDER.store(false, Relaxed);
+        crate::ds_frontend_controller::cancel_pending_pause();
         DS_HUD_COMMANDS.lock().unwrap().clear();
         crate::ds_frontend_controller::cancel_loading_input();
         for flag in [&DS_EKEY_INTERACT, &DS_FKEY_KINESIS, &DS_RT_KINESIS_LAUNCH_REQUEST, &DS_MOUSE_KINESIS_LAUNCH_REQUEST, &DS_DEATH_CANCEL_REQUEST, &DS_CKEY_STASIS, &DS_RKEY_RELOAD, &DS_XKEY_ROTATE, &DS_LOCATOR_REQUEST, &DS_QUICK_TURN_REQUEST] { flag.store(false, Relaxed); }
@@ -4670,11 +5046,11 @@ impl Window {
     /// cancelling gameplay touches so a release or a held press observed during
     /// the modal can be reconciled after the player object returns.
     fn ds_cancel_inputs_for_ui(&mut self) {
-        let lt_physical = self.controller_lt_physical_down
-            || self
-                .controllers
-                .iter()
-                .any(|controller| controller.axis(sdl2::controller::Axis::TriggerLeft) > 16000);
+        let lt_physical = if ds_verified_desktop_controls() {
+            self.ds_sample_controller_lt()
+        } else {
+            self.controller_lt_physical_down || self.ds_sample_controller_lt()
+        };
         self.ds_cancel_inputs();
         if lt_physical {
             self.controller_lt_physical_down = true;
@@ -4686,10 +5062,7 @@ impl Window {
     /// loop. Re-read the physical LT state when that modal releases ownership
     /// so hold-to-aim cannot remain latched after the player let go.
     fn ds_reconcile_aim_after_ui(&mut self) {
-        let physical = self
-            .controllers
-            .iter()
-            .any(|controller| controller.axis(sdl2::controller::Axis::TriggerLeft) > 16000);
+        let physical = self.ds_sample_controller_lt();
         if physical {
             self.controller_lt_physical_down = true;
             DS_CONTROLLER_LT_HELD.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -5089,7 +5462,7 @@ impl Window {
                 return Some((x, y, self.ds_menu_pointer_pad_down));
             }
         }
-        if let Some(point) = crate::ds_frontend_controller::menu_cursor() {
+        if let Some(point) = crate::ds_frontend_controller::menu_display_cursor() {
             // Native PC input uses the real Windows pointer for mouse/keyboard
             // menu navigation. Returning the focused native button here
             // unconditionally hid the OS cursor on the initial page until a
@@ -5508,7 +5881,7 @@ impl Window {
             return;
         }
 
-        if !self.fullscreen && !Self::rotatable_fullscreen() {
+        if !self.fullscreen && !Self::rotatable_fullscreen() && self.desktop_canvas.is_none() {
             let (width, height) = if Self::rotatable_fullscreen() {
                 set_sdl2_orientation(new_orientation);
                 rotate_fullscreen_size(new_orientation, self.window.size())
@@ -5565,7 +5938,22 @@ impl Window {
         self.device_family
     }
 
+    pub(crate) fn desktop_canvas(&self) -> Option<crate::ds_desktop_display::Canvas> {
+        self.desktop_canvas
+    }
+
+    fn desktop_mouse_coords(&self, point: (f32, f32)) -> (f32, f32) {
+        if self.desktop_canvas.is_some() {
+            crate::ds_desktop_display::window_to_drawable(point, self.window.size(), self.window.drawable_size())
+        } else {
+            point
+        }
+    }
+
     pub fn screen_size(&self) -> (u32, u32) {
+        if let Some(canvas) = self.desktop_canvas.filter(|_| crate::ds_arbitrary_aspect::armed()) {
+            return canvas.points;
+        }
         self.host_screen_size
             .unwrap_or_else(|| self.device_family.portrait_size())
     }
@@ -5612,12 +6000,18 @@ impl Window {
     /// The aspect ratio of this region always reflects the guest app's view of
     /// the world, but the scale and orientation might not.
     pub fn viewport(&self) -> (u32, u32, u32, u32) {
+        let orientation = if self.desktop_canvas.is_some() && crate::ds_arbitrary_aspect::armed() {
+            DeviceOrientation::LandscapeRight
+        } else {
+            self.device_orientation
+        };
         let (app_width, app_height) = size_for_orientation_from_size(
             self.screen_size(),
-            self.device_orientation,
+            orientation,
             self.present_scale,
         );
         if !self.fullscreen && !Self::rotatable_fullscreen() && self.windowed_output_size.is_none()
+            && self.desktop_canvas.is_none()
         {
             return (0, 0, app_width, app_height);
         }
@@ -5628,7 +6022,7 @@ impl Window {
         // is much wider than the game's original 3:2 iPhone panel. Keeping the
         // original aspect is the default; stretching is explicit because it
         // changes the intended composition.
-        if std::env::var("TOUCHHLE_DS_VIEWPORT_STRETCH").as_deref() == Ok("1") {
+        if self.desktop_canvas.is_none() && std::env::var("TOUCHHLE_DS_VIEWPORT_STRETCH").as_deref() == Ok("1") {
             log_once!("[DSviewport] stretching full 3:2 guest frame to the physical window");
             return (0, 0, screen_width, screen_height);
         }

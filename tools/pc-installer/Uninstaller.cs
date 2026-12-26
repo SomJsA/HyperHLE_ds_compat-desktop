@@ -9,9 +9,8 @@ namespace DeadSpaceUninstaller
 {
     internal static class UninstallerProgram
     {
-        private const string ProductKey = @"Software\DeadSpaceLegacy\R15";
-        private const string UninstallKey =
-            @"Software\Microsoft\Windows\CurrentVersion\Uninstall\DeadSpaceLegacyR15";
+        private const string ProductKey = DeadSpaceUi.ProductIdentity.RegistryProduct;
+        private const string UninstallKey = DeadSpaceUi.ProductIdentity.RegistryUninstall;
 
         [STAThread]
         private static int Main(string[] args)
@@ -102,6 +101,10 @@ namespace DeadSpaceUninstaller
         private static int Cleanup(string programRoot)
         {
             programRoot = Path.GetFullPath(programRoot);
+#if R09_PRIVATE_CANDIDATE
+            RemoveCandidateProgram(programRoot);
+            return 0;
+#else
             string executable = Path.Combine(
                 programRoot, "DeadSpace-Uninstall.exe");
             for (int attempt = 0; attempt < 60; attempt++)
@@ -135,7 +138,38 @@ namespace DeadSpaceUninstaller
                 "Unable to remove program directory: " + programRoot,
                 new UTF8Encoding(false));
             return 1;
+#endif
         }
+
+#if R09_PRIVATE_CANDIDATE
+        private static void RemoveCandidateProgram(string programRoot)
+        {
+            string inventory = Path.Combine(programRoot, "r09-program-files.txt");
+            string prefix = programRoot.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            var targets = new System.Collections.Generic.List<string>();
+            foreach (string entry in File.ReadAllLines(inventory))
+            {
+                string target = Path.GetFullPath(Path.Combine(programRoot, entry));
+                if (String.IsNullOrWhiteSpace(entry) || Path.IsPathRooted(entry) ||
+                    Array.IndexOf(entry.Split('/'), "..") >= 0 || !target.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
+                    target.StartsWith(Path.Combine(prefix, "UserData") + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+                    target.EndsWith(".ipa", StringComparison.OrdinalIgnoreCase) || target.EndsWith(".marker", StringComparison.OrdinalIgnoreCase) ||
+                    target.EndsWith(".sb", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("Unexpected R0.9 program inventory entry.");
+                for (var directory = new DirectoryInfo(Path.GetDirectoryName(target)); directory != null; directory = directory.Parent)
+                    if (directory.Exists && (directory.Attributes & FileAttributes.ReparsePoint) != 0)
+                        throw new InvalidOperationException("R0.9 program directory contains a link.");
+                if (File.Exists(target) && (File.GetAttributes(target) & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidOperationException("R0.9 program inventory contains a link.");
+                targets.Add(target);
+            }
+            foreach (string name in new[] { "installer.json", "DeadSpace-Uninstall.exe" })
+                targets.Add(Path.Combine(programRoot, name));
+            foreach (string path in targets)
+                if (File.Exists(path)) File.Delete(path);
+            File.Delete(inventory);
+        }
+#endif
 
         private static void ClearReadOnlyAttributes(string root)
         {

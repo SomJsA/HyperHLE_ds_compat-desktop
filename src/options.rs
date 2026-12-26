@@ -36,6 +36,7 @@ pub enum Button {
 #[derive(Clone)]
 pub struct Options {
     pub fullscreen: bool,
+    pub(crate) desktop_r7: bool,
     pub device_family: Option<DeviceFamily>,
     pub auto_device_family: bool,
     /// When set, the guest sees a screen of exactly this size (in points) and
@@ -123,6 +124,7 @@ impl Default for Options {
     fn default() -> Self {
         Options {
             fullscreen: false,
+            desktop_r7: false,
             device_family: None,
             auto_device_family: false,
             host_screen_size: None,

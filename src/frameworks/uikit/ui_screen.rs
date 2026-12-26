@@ -15,6 +15,9 @@ pub struct State {
 }
 
 fn screen_size_for_current_orientation(env: &mut crate::Environment) -> (u32, u32) {
+    if let Some(size) = crate::ds_arbitrary_aspect::requested_screen(env) {
+        return size;
+    }
     let (portrait_width, portrait_height) = env.window().device_family().portrait_size();
 
     if std::env::var_os("TOUCHHLE_LANDSCAPE_UISCREEN_BOUNDS").is_some() {

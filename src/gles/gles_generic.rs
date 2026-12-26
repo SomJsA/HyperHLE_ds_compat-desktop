@@ -85,6 +85,9 @@ pub trait GLESContext {
 #[allow(clippy::upper_case_acronyms)]
 #[allow(clippy::too_many_arguments)] // not our fault :(
 pub trait GLES {
+    /// The optional host multisample target needs both allocation and resolve.
+    fn host_msaa_available(&self) -> bool { true }
+
     /// Context-owned atlas name. None means this backend has no prompt cache.
     fn input_prompt_atlas(&mut self) -> Option<&mut Option<GLuint>> { None }
     /// Optional diagnostics on a completed resolved guest framebuffer.

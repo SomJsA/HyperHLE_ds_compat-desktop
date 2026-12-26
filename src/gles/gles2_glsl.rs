@@ -3,31 +3,111 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
-//! GLSL ES 1.00 → desktop GLSL 1.20 source translator.
+//! GLSL ES source translation for desktop OpenGL.
 //!
-//! touchHLE's OpenGL ES 2.0 layer is implemented on top of OpenGL 2.1, which
-//! does not understand the GLSL ES dialect that ES 2.0 apps ship. The
-//! translation is intentionally minimal — just enough to make the test corpus
-//! we have at hand compile:
-//!
-//! 1. Insert/replace a `#version 120` directive at the top.
-//! 2. Drop top-level precision declarations (`precision lowp float;` etc.).
-//! 3. Strip inline precision qualifiers (`lowp`/`mediump`/`highp`) from the
-//!    rest of the source.
-//!
-//! This is *not* a full GLSL translator. Apps that use ES-only features (like
-//! `gl_FragColor` is fine; built-in attribute names; integer textures; …) are
-//! not handled. We can extend this when needed.
+//! The desktop backends adjust the version directive, normalize precision
+//! qualifiers, and bridge built-ins that differ between ES and desktop GLSL.
+
+use std::fmt::Write;
 
 /// Translate a GLSL ES 1.00 shader source to GLSL 1.20.
 pub fn translate_glsl_es_to_120(source: &str) -> String {
-    // The same verified Dead Space fragment also reaches desktop core and
-    // legacy GL2.1 through this translator; preserve the native-backend fix.
-    let repaired = if std::env::var("TOUCHHLE_DS_ES2_FOG_FIX").as_deref()==Ok("1") {
+    let repaired = repair_dead_space_fog(source);
+    translate_glsl_es_with_version(repaired.as_deref().unwrap_or(source), "#version 120\n")
+}
+
+fn repair_dead_space_fog(source: &str) -> Option<String> {
+    if std::env::var("TOUCHHLE_DS_ES2_FOG_FIX").as_deref() == Ok("1") {
         super::ds_native_fog::patch(source)
-    } else {None};
-    let source = repaired.as_deref().unwrap_or(source);
-    translate_glsl_es_with_version(source, "#version 120\n")
+    } else {
+        None
+    }
+}
+
+/// Translate legacy shaders for drivers that require a core shader dialect.
+pub fn translate_glsl_es_100_to_330(source: &str, fragment: bool) -> String {
+    const VERSION: &str = "#version 330 core\n";
+    const NATIVE_EXTENSIONS: &[&str] = &[
+        "GL_EXT_draw_buffers",
+        "GL_EXT_frag_depth",
+        "GL_OES_standard_derivatives",
+        "GL_OES_texture_3D",
+    ];
+    let repaired = repair_dead_space_fog(source);
+    let normalized = translate_glsl_es_with_version(repaired.as_deref().unwrap_or(source), VERSION);
+    let mut shader = String::with_capacity(normalized.len() + 96);
+    shader.push_str(VERSION);
+
+    let mut body = &normalized[VERSION.len()..];
+    while let Some((line, rest)) = body.split_once('\n') {
+        let Some(extension) = line.trim_start().strip_prefix("#extension") else {
+            break;
+        };
+        let name = extension.trim_start().split([' ', '\t', ':']).next();
+        if !name.is_some_and(|name| NATIVE_EXTENSIONS.contains(&name)) {
+            shader.push_str(line);
+            shader.push('\n');
+        }
+        body = rest;
+    }
+
+    let is_identifier = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let identifier_parts = || body.split(|c| !is_identifier(c));
+    let uses_frag_data = fragment && identifier_parts().any(|name| name == "gl_FragData");
+    if uses_frag_data {
+        shader.push_str("layout(location = 0) out vec4 touchHLE_FragData[gl_MaxDrawBuffers];\n");
+    } else if fragment && identifier_parts().any(|name| name == "gl_FragColor") {
+        shader.push_str("layout(location = 0) out vec4 touchHLE_FragColor;\n");
+    }
+
+    // Keep a guest uniform named texture usable after upgrading the old
+    // texture2D/textureCube calls. Resolve the built-in before guest declarations.
+    if identifier_parts()
+        .any(|name| matches!(name, "texture2D" | "textureCube" | "texture3D" | "texture3DOES"))
+    {
+        for (sampler, coord) in [
+            ("sampler2D", "vec2"),
+            ("samplerCube", "vec3"),
+            ("sampler3D", "vec3"),
+        ] {
+            writeln!(
+                shader,
+                "vec4 touchHLE_Texture({sampler} s, {coord} uv) {{ return texture(s, uv); }}"
+            )
+            .unwrap();
+            if fragment {
+                writeln!(
+                    shader,
+                    "vec4 touchHLE_Texture({sampler} s, {coord} uv, float bias) {{ return texture(s, uv, bias); }}"
+                )
+                .unwrap();
+            }
+        }
+    }
+
+    for part in body.split_inclusive(|c| !is_identifier(c)) {
+        let name = part.trim_end_matches(|c| !is_identifier(c));
+        shader.push_str(match name {
+            "attribute" if !fragment => "in",
+            "varying" if fragment => "in",
+            "varying" => "out",
+            "gl_FragColor" if uses_frag_data => "touchHLE_FragData[0]",
+            "gl_FragColor" if fragment => "touchHLE_FragColor",
+            "gl_FragData" if fragment => "touchHLE_FragData",
+            "gl_FragDepthEXT" => "gl_FragDepth",
+            "texture2D" | "textureCube" | "texture3D" | "texture3DOES" => "touchHLE_Texture",
+            "texture2DProj" | "texture3DProj" | "texture3DProjOES" => "textureProj",
+            "texture2DLod" | "textureCubeLod" | "texture3DLod" | "texture3DLodOES" => "textureLod",
+            "texture2DProjLod" | "texture2DProjLodEXT" | "texture3DProjLod" | "texture3DProjLodOES" => {
+                "textureProjLod"
+            }
+            "textureCubeGradEXT" => "textureGrad",
+            "texture2DProjGradEXT" => "textureProjGrad",
+            _ => name,
+        });
+        shader.push_str(&part[name.len()..]);
+    }
+    shader
 }
 
 /// Translate a GLSL ES 3.00 shader source to desktop GLSL 3.30 Core.
@@ -251,6 +331,35 @@ mod tests {
         let foo_pos = out.find("void foo()").unwrap();
         assert!(ext_pos < foo_pos);
         assert!(ext_pos > version_pos);
+    }
+
+    #[test]
+    fn upgrades_core_vertex_attributes_and_varyings() {
+        let source = "#version 100\nattribute vec4 pos; varying mediump vec2 uv;\nvoid main(){ gl_Position = pos; }";
+        let shader = translate_glsl_es_100_to_330(source, false);
+        assert!(shader.starts_with("#version 330 core\n"));
+        assert!(shader.contains("in vec4 pos; out vec2 uv;"));
+        assert!(!shader.contains("FragColor"));
+        assert!(!shader.contains("mediump"));
+    }
+
+    #[test]
+    fn upgrades_core_fragment_output_and_preserves_sampler_names() {
+        let source = "#version 100\n#extension GL_OES_standard_derivatives: require\nprecision mediump float;\nvarying vec2 uv; uniform sampler2D texture;\nvoid main(){ gl_FragColor = texture2D(texture, uv); }";
+        let shader = translate_glsl_es_100_to_330(source, true);
+        assert!(shader.starts_with("#version 330 core\nlayout(location = 0) out vec4 touchHLE_FragColor;"));
+        assert!(shader.contains("in vec2 uv; uniform sampler2D texture;"));
+        assert!(shader.contains("touchHLE_FragColor = touchHLE_Texture(texture, uv);"));
+        assert!(!shader.contains("GL_OES_standard_derivatives"));
+    }
+
+    #[test]
+    fn maps_core_draw_buffer_indices_without_renaming_unrelated_symbols() {
+        let source = "#extension GL_EXT_draw_buffers : require\nvoid main(){ gl_FragData[1] = gl_FragDataTarget; }";
+        let shader = translate_glsl_es_100_to_330(source, true);
+        assert!(shader.contains("layout(location = 0) out vec4 touchHLE_FragData[gl_MaxDrawBuffers];"));
+        assert!(shader.contains("touchHLE_FragData[1] = gl_FragDataTarget;"));
+        assert!(!shader.contains("GL_EXT_draw_buffers"));
     }
 
     #[test]

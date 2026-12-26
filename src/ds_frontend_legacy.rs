@@ -3,7 +3,7 @@
 use super::{
     advance_pending, arrow_id, byte, card_indices, card_navigation, card_on_page,
     mode_value, named_widgets, read_card_window, word, Action, Button, CardKind, CardStep, CardWindow,
-    NamedWidget, PagePending, PendingStep, Point, CARD_PAGE_SETTLE_TICKS, CARD_PAGE_SIZE,
+    NamedWidget, PagePending, PendingStep, Point, CARD_PAGE_SETTLE_TICKS,
 };
 use crate::{abi::{CallFromHost, GuestFunction}, mem::{ConstPtr, MutPtr}, Environment};
 use std::sync::{atomic::{AtomicBool, Ordering::Relaxed}, Mutex};
@@ -242,7 +242,7 @@ fn controls(env: &mut Environment, draw: Draw, native: Layout) -> Option<(Vec<Bu
     let names = named_widgets(env, draw.owner);
     let card = card_window(env, draw, native, &names);
     let mut buttons: Vec<_> = card.iter().flat_map(|window| window.cards.iter().filter(|button| {
-        button.card_index().is_some_and(|index| card_on_page(index, window.page))
+        button.card_index().is_some_and(|index| card_on_page(index, window.page, window.columns))
     })).cloned().collect();
     let buffer = env.mem.alloc(16);
     for offset in (0..bytes).step_by(8) {
@@ -480,7 +480,7 @@ pub(crate) fn tick(env: &mut Environment) {
             _ => {
                 if let Some(card) = &card {
                     let index = focus.buttons[focus.selected].card_index().unwrap_or(usize::MAX);
-                    match card_navigation(action, index, card.page, card.page_count, &card_indices(card)) {
+                    match card_navigation(action, index, card.page, card.page_count, card.columns, &card_indices(card)) {
                         CardStep::Move(index) => {
                             if let Some(slot) = focus.buttons.iter().position(|b| b.card_index() == Some(index)) {
                                 focus.selected = slot;
@@ -492,7 +492,7 @@ pub(crate) fn tick(env: &mut Environment) {
                             if arrow.is_some() {
                                 focus.pending_page = Some(PagePending {
                                     window: card.window,
-                                    target_page: (target_focus / CARD_PAGE_SIZE) as u32,
+                                    target_page: (target_focus / card.columns) as u32,
                                     target_focus,
                                     settle_ticks: CARD_PAGE_SETTLE_TICKS,
                                     stale_ticks: 0,

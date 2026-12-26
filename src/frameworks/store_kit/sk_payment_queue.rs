@@ -7,10 +7,11 @@
 
 use crate::frameworks::foundation::{ns_string, NSInteger};
 use crate::objc::{
-    autorelease, id, msg, msg_class, nil, objc_classes, release, ClassExports, HostObject,
+    autorelease, id, msg, msg_class, nil, objc_classes, release, retain, ClassExports, HostObject,
     NSZonePtr,
 };
 use crate::Environment;
+use super::{pc_offline_preview, schedule_preview_callback};
 
 // MARK: - Per-process state
 
@@ -50,6 +51,18 @@ struct SKPaymentTransactionHostObject {
     error: id,
 }
 impl HostObject for SKPaymentTransactionHostObject {}
+
+const SK_PAYMENT_TRANSACTION_FAILED: NSInteger = 2;
+const SK_ERROR_STORE_PRODUCT_NOT_AVAILABLE: NSInteger = 5;
+
+fn offline_store_error(env: &mut Environment) -> id {
+    let domain = ns_string::get_static_str(env, "SKErrorDomain");
+    let key = ns_string::get_static_str(env, "NSLocalizedDescription");
+    let description = ns_string::get_static_str(env,
+        "The original store is offline. / 原版商店目前不可用。");
+    let info: id = msg_class![env; NSDictionary dictionaryWithObject:description forKey:key];
+    msg_class![env; NSError errorWithDomain:domain code:SK_ERROR_STORE_PRODUCT_NOT_AVAILABLE userInfo:info]
+}
 
 fn fake_restore_enabled() -> bool {
     std::env::var_os("TOUCHHLE_DS_FAKE_MTX").is_some()
@@ -132,6 +145,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 + (bool)canMakePayments {
+    if pc_offline_preview(env) { return false; }
     if fake_restore_enabled() {
         return true;
     }
@@ -158,7 +172,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         let host_obj = env.objc.borrow_mut::<SKPaymentQueueHostObject>(this);
         host_obj.observer = observer;
     }
-    if std::env::var_os("TOUCHHLE_DS_FAKE_MTX_AUTO").is_some() {
+    if !pc_offline_preview(env) && std::env::var_os("TOUCHHLE_DS_FAKE_MTX_AUTO").is_some() {
         send_fake_restores(env, this, observer);
     }
 }
@@ -170,7 +184,13 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 // MARK: - Payment requests
 
-- (())addPayment:(id)_payment { // SKPayment*
+- (())addPayment:(id)payment { // SKPayment*
+    if pc_offline_preview(env) {
+        if payment != nil {
+            schedule_preview_callback(env, this, "touchhleFailOfflinePurchase:", payment);
+        }
+        return;
+    }
     log!("SKPaymentQueue addPayment: stubbed — failing transaction immediately");
 
     let observer = env.objc.borrow::<SKPaymentQueueHostObject>(this).observer;
@@ -189,7 +209,35 @@ pub const CLASSES: ClassExports = objc_classes! {
     }
 }
 
+- (())touchhleFailOfflinePurchase:(id)payment {
+    let observer = env.objc.borrow::<SKPaymentQueueHostObject>(this).observer;
+    if observer == nil { return; }
+    let selector = env.objc.register_host_selector(
+        "paymentQueue:updatedTransactions:".to_owned(), &mut env.mem);
+    let responds: bool = msg![env; observer respondsToSelector:selector];
+    if !responds { return; }
+
+    let error = offline_store_error(env);
+    let transaction: id = msg_class![env; SKPaymentTransaction new];
+    retain(env, payment);
+    retain(env, error);
+    {
+        let state = env.objc.borrow_mut::<SKPaymentTransactionHostObject>(transaction);
+        state.payment = payment;
+        state.transaction_state = SK_PAYMENT_TRANSACTION_FAILED;
+        state.error = error;
+    }
+    let transactions: id = msg_class![env; NSArray arrayWithObject:transaction];
+    release(env, transaction);
+    log!("[DSOfflineStore] returning an unavailable purchase result");
+    let _: () = msg![env; observer paymentQueue:this updatedTransactions:transactions];
+}
+
 - (())restoreCompletedTransactions {
+    if pc_offline_preview(env) {
+        schedule_preview_callback(env, this, "touchhleFailOfflineRestore", nil);
+        return;
+    }
     let observer = env.objc.borrow::<SKPaymentQueueHostObject>(this).observer;
     if observer == nil {
         return;
@@ -200,6 +248,19 @@ pub const CLASSES: ClassExports = objc_classes! {
     }
 
     let _: () = msg![env; observer paymentQueueRestoreCompletedTransactionsFinished:this];
+}
+
+- (())touchhleFailOfflineRestore {
+    let observer = env.objc.borrow::<SKPaymentQueueHostObject>(this).observer;
+    if observer == nil { return; }
+    let selector = env.objc.register_host_selector(
+        "paymentQueue:restoreCompletedTransactionsFailedWithError:".to_owned(), &mut env.mem);
+    let responds: bool = msg![env; observer respondsToSelector:selector];
+    if responds {
+        let error = offline_store_error(env);
+        let _: () = msg![env; observer paymentQueue:this restoreCompletedTransactionsFailedWithError:error];
+        log!("[DSOfflineStore] returning an unavailable restore result");
+    }
 }
 
 - (())restoreCompletedTransactionsWithApplicationUsername:(id)_username {
@@ -326,8 +387,10 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (())dealloc {
-    let payment = env.objc.borrow::<SKPaymentTransactionHostObject>(this).payment;
+    let object = env.objc.borrow::<SKPaymentTransactionHostObject>(this);
+    let (payment, error) = (object.payment, object.error);
     release(env, payment);
+    release(env, error);
     env.objc.dealloc_object(this, &mut env.mem)
 }
 

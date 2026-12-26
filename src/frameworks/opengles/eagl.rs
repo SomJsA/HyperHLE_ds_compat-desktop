@@ -133,6 +133,7 @@ pub(super) struct EAGLContextHostObject {
     /// other. The colour attachment remains shared because the guest's drawable
     /// colour renderbuffer is shared.
     pub(super) msaa_depth_by_fbo: HashMap<GLuint, GLuint>,
+    pub(super) render_quarters: i32,
     pub(super) msaa_samples: GLsizei,
     /// Reused source FBO for the slow glReadPixels present path. This field is
     /// owned by the EAGL context, so GL object lifetime and context switches
@@ -185,6 +186,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         msaa_color_renderbuffer: None,
         msaa_depth_renderbuffer: None,
         msaa_depth_by_fbo: HashMap::new(),
+        render_quarters: super::sampling::BASE,
         msaa_samples: 0,
         readback_fbo: None,
         gpu_text_overlay: Default::default(),
@@ -439,7 +441,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     }
     let internalformat = gles11::RGBA8_OES;
 
-    let (width, height) = {
+    let (mut width, mut height) = {
         // ULTRAHLE_MINIONJUMP_RENDERBUFFER_BEGIN
         if matches!(
             env.bundle.bundle_identifier(),
@@ -558,6 +560,9 @@ pub const CLASSES: ClassExports = objc_classes! {
     // Run the actual GL storage allocation inside a nested scope so that
     // `window` (which mutably borrows `env.window`) is dropped before we need
     // to call `retain`/`release` with a full `&mut env` borrow below.
+    let base = (width, height);
+    let requested = super::sampling::preference(std::env::var("TOUCHHLE_DS_SUPERSAMPLE").ok().as_deref());
+    let mut quarters = requested;
     let renderbuffer_result: Option<u32> = {
         let window = env.window.as_mut().expect("OpenGL ES is not supported in headless mode");
         match super::sync_context(
@@ -581,8 +586,27 @@ pub const CLASSES: ClassExports = objc_classes! {
                 // Clear any pre-existing error so we can detect failure of the
                 // storage allocation reliably.
                 unsafe { while gles.GetError() != gles11::NO_ERROR {} }
-                unsafe { gles.RenderbufferStorageOES(target, internalformat, width.try_into().unwrap(), height.try_into().unwrap()); }
-                let needs_fallback = unsafe { gles.GetError() != gles11::NO_ERROR };
+                let mut limit = i32::MAX;
+                if quarters > super::sampling::BASE {
+                    // Both the renderbuffer and the presentation texture must fit.
+                    let (mut rb, mut tex) = (0, 0);
+                    unsafe {
+                        gles.GetIntegerv(0x84e8, &mut rb);
+                        gles.GetIntegerv(gles11::MAX_TEXTURE_SIZE, &mut tex);
+                        if gles.GetError() == gles11::NO_ERROR { limit = rb.min(tex); }
+                    }
+                }
+                let needs_fallback = loop {
+                    (width, height) = super::sampling::extent(base, quarters);
+                    if width.max(height) <= limit.max(0) as u32 || quarters == super::sampling::BASE {
+                        unsafe { gles.RenderbufferStorageOES(target, internalformat, width as GLsizei, height as GLsizei); }
+                        if unsafe { gles.GetError() == gles11::NO_ERROR } { break false; }
+                    }
+                    if quarters == super::sampling::BASE { break true; }
+                    quarters -= 1;
+                };
+                log!("[DSrender] base={}x{} requested={} actual={} render={}x{} limit={}",
+                    base.0, base.1, requested * 25, quarters * 25, width, height, limit);
                 let alloc_ok = if needs_fallback {
                     // RGBA8 is optional in OpenGL ES 1.1 Common Profile (requires
                     // OES_rgb8_rgba8). Fall back to RGBA4 (0x8056) which is
@@ -679,6 +703,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         }
     }
 
+    env.objc.borrow_mut::<EAGLContextHostObject>(this).render_quarters = quarters;
     // Optional MSAA target for the EAGL drawable. SDL's multisample attributes
     // only cover the default window framebuffer, while Dead Space renders into
     // this EAGL FBO. Build a real multisample FBO here and resolve it into the
@@ -687,8 +712,8 @@ pub const CLASSES: ClassExports = objc_classes! {
     let requested_samples: GLsizei = std::env::var("TOUCHHLE_DS_MSAA")
         .ok()
         .and_then(|v| v.trim().parse::<u32>().ok())
-        .unwrap_or(1)
-        .clamp(1, 16) as GLsizei;
+        .map(|v| super::sampling::msaa(v, 4))
+        .unwrap_or(1);
     if requested_samples > 1 {
         let drawable_fbo = env.objc.borrow::<EAGLContextHostObject>(this).drawable_fbo;
         let mut created = false;
@@ -703,7 +728,7 @@ pub const CLASSES: ClassExports = objc_classes! {
                 &mut env.objc,
                 window,
                 env.current_thread,
-            ) {
+            ).filter(|driver| driver.host_msaa_available()) {
                 unsafe {
                     while gles.GetError() != gles11::NO_ERROR {}
                     let mut old_fbo: GLint = 0;
@@ -714,7 +739,7 @@ pub const CLASSES: ClassExports = objc_classes! {
                     // GL_MAX_SAMPLES_EXT.
                     gles.GetIntegerv(0x8d57, &mut max_samples);
                     let effective_samples =
-                        requested_samples.min(max_samples.max(1) as GLsizei).max(1);
+                        super::sampling::msaa(requested_samples as u32, max_samples);
 
                     let mut color_rb: GLuint = 0;
                     let mut depth_rb: GLuint = 0;
@@ -873,6 +898,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     {
         use std::sync::atomic::Ordering;
         let n = crate::window::DS_FRAME_COUNTER.fetch_add(1, Ordering::Relaxed) + 1;
+        crate::window::pad_feedback::present(env, n);
         crate::ds_startup_report::present(n);
         crate::ds_diagnostics::present(n);
         crate::window::ds_record_present_frame();

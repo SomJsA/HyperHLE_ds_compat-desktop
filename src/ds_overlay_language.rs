@@ -1,9 +1,7 @@
 //! Selected-language text for the host HD overlay.
 //!
-//! The guest IPA remains read-only. The launcher extracts only the selected
-//! string bank (and, for the incomplete Japanese bank, the English bank) to a
-//! private data file. The host overlay reads those files at startup so cards
-//! use the same language as the guest instead of the historical Chinese table.
+//! The desktop launcher selects a bank by name. Read it from the active
+//! read-only bundle. Retain explicit file overrides for standalone launches.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -15,8 +13,20 @@ pub(crate) struct Catalog {
     pub(crate) english: HashMap<String, String>,
 }
 
+static CATALOG: OnceLock<Catalog> = OnceLock::new();
+
+pub(crate) fn install_banks(primary: Option<&[u8]>, english: Option<&[u8]>) {
+    let Ok(language) = std::env::var("TOUCHHLE_DS_TEXT_LANGUAGE") else { return };
+    CATALOG.get_or_init(|| {
+        let primary = primary.and_then(parse_bank).unwrap_or_default();
+        let english = english.and_then(parse_bank).unwrap_or_default();
+        echo!("[DSoverlay-language] language={} bundle_entries={} english_entries={}",
+              language, primary.len(), english.len());
+        Catalog { language, primary, english }
+    });
+}
+
 pub(crate) fn catalog() -> &'static Catalog {
-    static CATALOG: OnceLock<Catalog> = OnceLock::new();
     CATALOG.get_or_init(|| {
         let language = std::env::var("TOUCHHLE_DS_TEXT_LANGUAGE")
             .unwrap_or_else(|_| "zh-tieba".to_owned());
@@ -48,6 +58,10 @@ fn read_bank(path: &str) -> Option<HashMap<String, String>> {
     let path = path.trim().trim_matches('"');
     if path.is_empty() { return None; }
     let bytes = std::fs::read(path).ok()?;
+    parse_bank(&bytes)
+}
+
+fn parse_bank(bytes: &[u8]) -> Option<HashMap<String,String>> {
     if bytes.len() > 2 * 1024 * 1024 || bytes.get(..8) != Some(b"SBIN\x02\0\0\0") { return None; }
     let mut cursor = 8usize;
     let mut strings = None;
@@ -99,6 +113,7 @@ fn unpack_strings(payload: &[u8]) -> Option<Vec<String>> {
     if payload.len() < 4 { return None; }
     let count = u32::from_le_bytes(payload[..4].try_into().ok()?) as usize;
     let mut cursor = 4usize;
+    if count > (payload.len() - 4) / 4 { return None; }
     let mut result = Vec::with_capacity(count);
     for _ in 0..count {
         let end = cursor.checked_add(4)?;

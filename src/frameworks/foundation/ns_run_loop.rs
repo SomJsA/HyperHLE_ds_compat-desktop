@@ -391,6 +391,7 @@ pub fn run_run_loop(
         // We want to process those only on the main run loop
         if is_main_run_loop {
             let next_due = uikit::handle_events(env);
+            uikit::observe_game_progress(env);
             limit_sleep_time(&mut sleep_until, next_due);
 
             let next_due = core_animation::recomposite_if_necessary(env, false);

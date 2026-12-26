@@ -14,7 +14,7 @@ namespace DeadSpaceBootstrap
 
         internal static string Root(string portable, string documents, bool documentMode)
         {
-            string path = documentMode ? Path.Combine(documents, "DeadSpaceLegacy") : portable;
+            string path = documentMode ? Path.Combine(documents, DeadSpaceUi.ProductIdentity.DirectoryName) : portable;
             if (String.IsNullOrWhiteSpace(documentMode ? documents : portable) || !Path.IsPathRooted(path))
                 throw new InvalidDataException("存档根目录必须是有效绝对路径");
             return Path.GetFullPath(path);

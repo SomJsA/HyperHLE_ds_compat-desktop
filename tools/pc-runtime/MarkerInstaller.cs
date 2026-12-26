@@ -841,7 +841,7 @@ namespace DeadSpaceBootstrap
             foreach (string path in new[]
             {
                 System.IO.Path.Combine(baseDir, "vandal.marker"),
-                System.IO.Path.Combine(documentsDirectory, "DeadSpaceLegacy", "vandal.marker")
+                System.IO.Path.Combine(documentsDirectory, DeadSpaceUi.ProductIdentity.DirectoryName, "vandal.marker")
             })
                 if (File.Exists(path))
                     return path;
@@ -879,7 +879,7 @@ namespace DeadSpaceBootstrap
                 Environment.SpecialFolder.LocalApplicationData);
             if (String.IsNullOrWhiteSpace(root))
                 throw new IOException("无法确定 LocalAppData 安装目录。");
-            return System.IO.Path.Combine(root, "DeadSpaceLegacy", "GameData");
+            return System.IO.Path.Combine(root, DeadSpaceUi.ProductIdentity.DirectoryName, "GameData");
         }
 
         private string InstallRoot()

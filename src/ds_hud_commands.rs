@@ -1,7 +1,7 @@
 //! Borrowed wchar32 view for a verified native Hud::OnStringIdEvent handler.
 //! The view is for synchronous calls to that handler.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HudCommand { Weapon1, Weapon2, Weapon3, Weapon4, Weapon5, Pause, Locator, Rig }
+pub enum HudCommand { AimUp, Weapon1, Weapon2, Weapon3, Weapon4, Weapon5, Pause, Locator, Rig }
 
 pub(crate) struct Layout {
     pub handler: u32,
@@ -66,7 +66,7 @@ impl HudCommand {
     }
     pub fn spec(self) -> (&'static str, u32) {
         match self {
-            Self::Weapon1 => ("BTN_PLASMA", 0x8ee68c),
+            Self::Weapon1 | Self::AimUp => ("BTN_PLASMA", 0x8ee68c),
             Self::Weapon2 => ("BTN_RIPPER", 0x8ee6b8),
             Self::Weapon3 => ("BTN_LINEGUN", 0x8ee6e4),
             Self::Weapon4 => ("BTN_CORER", 0x8ee714),
@@ -85,7 +85,7 @@ impl HudCommand {
     }
     pub fn weapon_index(self) -> Option<u32> {
         match self {
-            Self::Weapon1 => Some(0),
+            Self::Weapon1 | Self::AimUp => Some(0),
             Self::Weapon2 => Some(1),
             Self::Weapon3 => Some(2),
             Self::Weapon4 => Some(3),

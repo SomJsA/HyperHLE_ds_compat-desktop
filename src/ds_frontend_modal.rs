@@ -59,6 +59,7 @@ impl Context {
 #[derive(Clone, Copy)]
 enum ControlKind {
     Button,
+    OfflineTab,
     StoreRow(u32, u32),
     BenchRow(u32, u32),
     BenchNode,
@@ -100,6 +101,14 @@ fn recent(stamp: u64) -> bool {
 }
 pub(super) fn active() -> bool {
     ACTIVE.load(Ordering::Relaxed)
+}
+pub(super) fn store_context() -> bool {
+    let state = STATE.lock().unwrap();
+    match state.context.map(|context| context.kind) {
+        Some(Kind::Store) => true,
+        Some(Kind::Popup) => state.return_focus.as_ref().is_some_and(|(owner, _)| owner.kind == Kind::Store),
+        _ => false,
+    }
 }
 pub(super) fn is_pause() -> bool {
     STATE
@@ -146,7 +155,10 @@ pub(super) fn reset() {
 /// Called only at the checked WidgetHandler::OnDraw breakpoint. Never call
 /// guest code here: store the actual drawing owner for the host-call boundary.
 pub(super) fn observe_handler(env: &Environment, handler: u32) {
-    if !cfg!(target_os = "windows") || word(env, handler + 0x7c).unwrap_or(0) == 0 {
+    if !(cfg!(target_os = "windows") || (crate::frameworks::store_kit::pc_offline_preview_requested()
+        && crate::frameworks::store_kit::pc_offline_preview_supported(env)))
+        || word(env, handler + 0x7c).unwrap_or(0) == 0
+    {
         return;
     }
     let now = frame();
@@ -164,10 +176,20 @@ pub(super) fn observe_handler(env: &Environment, handler: u32) {
     }
 }
 
+fn station_player(env: &Environment, layout: &Layout, world: u32) -> Option<u32> {
+    word(env, world + 0xe0).filter(|&p| p >= 0x1000 && word(env, p) == Some(layout.player))
+}
+
+fn drawn_popup(env: &Environment, layout: &Layout) -> Option<u32> {
+    let popup = POPUP.load(Ordering::Relaxed);
+    (popup >= 0x1000 && recent(POPUP_FRAME.load(Ordering::Relaxed))
+        && word(env, popup) == Some(layout.popup)).then_some(popup)
+}
+
 fn detect(env: &mut Environment, layout: &Layout) -> Option<Context> {
     let hud = crate::ds_overlay_profile::Profile::identify(env)?.hud(env);
     let world = word(env, hud.checked_add(4)?).unwrap_or(0);
-    let player = word(env, world + 0xe0).filter(|&p| p >= 0x1000 && word(env, p) == Some(layout.player));
+    let player = station_player(env, layout, world);
     let phase = player.and_then(|p| word(env, p + 0x208)).unwrap_or(u32::MAX);
     let in_station = (19..=21).contains(&phase);
     // Legacy frontends and pause screens are already supplied by their own
@@ -175,11 +197,7 @@ fn detect(env: &mut Environment, layout: &Layout) -> Option<Context> {
     if layout.legacy() && !in_station {
         return None;
     }
-    let popup = POPUP.load(Ordering::Relaxed);
-    if popup >= 0x1000
-        && recent(POPUP_FRAME.load(Ordering::Relaxed))
-        && word(env, popup) == Some(layout.popup)
-    {
+    if let Some(popup) = drawn_popup(env, layout) {
         let mode = word(env, popup + 0x84).unwrap_or(0);
         let animating: bool = GuestFunction::from_addr_and_thumb_flag(layout.popup_animating, false)
             .call_from_host(env, (popup,));
@@ -373,6 +391,79 @@ fn rows(env: &mut Environment, layout: &Layout, panel: u32, vector: u32, bench: 
     out
 }
 
+fn keep_store_offline(env: &mut Environment, layout: &Layout, tabs: u32) {
+    // Native SetEnabled blocks guest pointer hit-testing before the request.
+    let dlc = word(env, tabs + 0x68).unwrap_or(0);
+    if word(env, dlc).is_some_and(|vt| word(env, vt + layout.action_slot) == Some(layout.button_action))
+        && byte(env, dlc + 0x24) == Some(1)
+    {
+        let _: () = GuestFunction::from_addr_and_thumb_flag(layout.set_enabled, false)
+            .call_from_host(env, (dlc, false));
+        echo!("[DSnativeUI] disabled offline DLC tab through native SetEnabled");
+    }
+    if word(env, tabs + 0x70) == Some(2) {
+        let shop = word(env, tabs + 0x58).unwrap_or(0);
+        if byte(env, shop + 0x24) == Some(1)
+            && word(env, shop).is_some_and(|vt| word(env, vt + layout.action_slot) == Some(layout.button_action))
+        {
+            let _: () = GuestFunction::from_addr_and_thumb_flag(layout.button_action, false)
+                .call_from_host(env, (shop,));
+        }
+    }
+}
+
+// Observe the verified station at present independently of controller navigation.
+pub(super) fn tick_offline_store(env: &mut Environment) {
+    if !observe_offline_store(env) {
+        crate::ds_offline_station::clear();
+    }
+}
+
+fn observe_offline_store(env: &mut Environment) -> bool {
+    if !crate::frameworks::store_kit::pc_offline_preview_supported(env) {
+        return false;
+    }
+    let world = if crate::ds_frontend_controller::enabled() {
+        let Some(context) = STATE.lock().unwrap().context.filter(|c| c.kind == Kind::Store && c.ready) else {
+            return false;
+        };
+        context.world
+    } else {
+        let Some(profile) = crate::ds_overlay_profile::Profile::identify(env) else { return false; };
+        let hud = profile.hud(env);
+        let Some(world) = word(env, hud + 4).filter(|&ptr| ptr >= 0x1000) else { return false; };
+        world
+    };
+    let Some(layout) = Layout::identify(env) else { return false; };
+    let Some(player) = station_player(env, layout, world) else { return false; };
+    if !matches!(word(env, player + 0x208), Some(19 | 20)) {
+        return false;
+    }
+    let Some(store) = word(env, player + layout.store_slot)
+        .filter(|&ptr| ptr >= 0x1000 && word(env, ptr) == Some(layout.store.vptr)) else { return false; };
+    // 1.3.34 embeds its purchase/sale confirmation inside the store. Check
+    // ownership even when the optional native navigation draw hook is off.
+    let confirmation = store + 0x274;
+    if word(env, confirmation) == Some(layout.popup)
+        && word(env, confirmation + 0x84).is_some_and(|mode| mode != 0)
+    {
+        return false;
+    }
+    let Some(window) = word(env, store + 0x264)
+        .filter(|&ptr| ptr >= 0x1000 && word(env, ptr) == Some(layout.store_window)) else { return false; };
+    let Some(tabs) = word(env, window + 0xa4)
+        .filter(|&ptr| ptr >= 0x1000 && word(env, ptr) == Some(layout.store_tabs)) else { return false; };
+    keep_store_offline(env, layout, tabs);
+    if word(env, store + 0x1d0) == Some(4)
+        && drawn_popup(env, layout).is_none()
+        && crate::frameworks::store_kit::pc_offline_preview_requested()
+    {
+        crate::ds_offline_station::observe(env, store, player);
+        return true;
+    }
+    false
+}
+
 fn collect(env: &mut Environment, layout: &Layout, context: Context) -> Vec<Control> {
     if context.handler == 0 || (context.kind==Kind::HudMenu && !context.ready) {
         return Vec::new();
@@ -422,17 +513,7 @@ fn collect(env: &mut Environment, layout: &Layout, context: Context) -> Vec<Cont
         // map. Enumerate its real shared_ptr members, not fabricated buttons or
         // direct tab-state writes, so native delegates retain list/popup policy.
         if let Some(tabs)=word(env,window+0xa4).filter(|p| word(env, *p)==Some(layout.store_tabs)) {
-            // Apple's legacy DLC service is unavailable. Native SetEnabled
-            // blocks pointer hit-testing too, before any network request starts.
-            let dlc=word(env,tabs+0x68).unwrap_or(0);
-            if word(env,dlc).is_some_and(|vt|word(env,vt+layout.action_slot)==Some(layout.button_action)) && byte(env,dlc+0x24)==Some(1) {
-                let _:()=GuestFunction::from_addr_and_thumb_flag(layout.set_enabled,false).call_from_host(env,(dlc,false));
-                echo!("[DSnativeUI] disabled offline DLC tab through native SetEnabled");
-            }
-            if word(env,tabs+0x70)==Some(2) {
-                let shop=word(env,tabs+0x58).unwrap_or(0);
-                if byte(env,shop+0x24)==Some(1){let _:()=GuestFunction::from_addr_and_thumb_flag(layout.button_action,false).call_from_host(env,(shop,));}
-            }
+            keep_store_offline(env, layout, tabs);
             for (offset,id) in [(0x58,"BTN_SHOP"),(0x60,"BTN_INVENTORY")] {
                 let widget=word(env,tabs+offset).unwrap_or(0);
                 let vtable=word(env,widget).unwrap_or(0);
@@ -440,6 +521,20 @@ fn collect(env: &mut Environment, layout: &Layout, context: Context) -> Vec<Cont
                     if let Some(rect)=native_rect(env,layout.active_rect,widget) {
                         controls.push(Control{button:Button{id:id.into(),widget,vtable,rect},kind:ControlKind::Button,window:0,clip:None});
                     }
+                }
+            }
+            // The original DLC widget stays disabled at the guest boundary.
+            // Only the host station can activate this focus target.
+            if context.ready && crate::ds_offline_station::owns_tab(context.object) {
+                let widget = word(env, tabs + 0x68).unwrap_or(0);
+                if let Some(vtable) = word(env, widget).filter(|vt| {
+                    word(env, *vt + layout.action_slot) == Some(layout.button_action)
+                }) {
+                    controls.push(Control {
+                        button: Button { id: crate::ds_offline_station::TAB_ID.into(), widget, vtable,
+                            rect: crate::ds_offline_station::TAB },
+                        kind: ControlKind::OfflineTab, window: 0, clip: None,
+                    });
                 }
             }
         }
@@ -691,6 +786,7 @@ pub(super) fn cursor() -> Option<Point> {
         .map(|c| c.button.center())
 }
 pub(super) fn focus_rect() -> Option<[f32; 4]> {
+    if crate::ds_offline_station::view().is_some_and(|view| view.open) { return None; }
     let state = STATE.lock().unwrap();
     // During entry there is no stable native control list yet. Once ready,
     // Continue is a normal pause focus target and receives the bracket.
@@ -740,12 +836,14 @@ pub(super) fn action_rects() -> Vec<([f32; 4], bool)> {
     if !state.context.is_some_and(|c| c.ready) {
         return out;
     }
-    let confirm = ["BTN_OK", "BTN_PURCHASE", "BTN_UPGRADE"]
-        .iter()
-        .find_map(|id| state.controls.iter().find(|c| c.button.id == *id))
-        .or_else(|| selected(&state));
-    if let Some(c) = confirm {
-        out.push((c.button.rect, false));
+    if !crate::ds_offline_station::view().is_some_and(|view| view.open) {
+        let confirm = selected(&state).filter(|c| matches!(c.kind, ControlKind::OfflineTab))
+            .or_else(|| ["BTN_OK", "BTN_PURCHASE", "BTN_UPGRADE"]
+                .iter().find_map(|id| state.controls.iter().find(|c| c.button.id == *id)))
+            .or_else(|| selected(&state));
+        if let Some(c) = confirm {
+            out.push((c.button.rect, false));
+        }
     }
     if let Some(c) = state
         .controls
@@ -867,10 +965,16 @@ fn ensure_row_visible(env: &mut Environment, layout: &Layout, control: &Control)
 fn activate(env: &mut Environment, layout: &Layout, context: Context, control: Control) {
     if !context.ready
         || word(env, control.button.widget) != Some(control.button.vtable)
-        || byte(env, control.button.widget + 0x24) != Some(1)
     {
         return;
     }
+    if matches!(control.kind, ControlKind::OfflineTab) {
+        if context.kind == Kind::Store && crate::ds_offline_station::open_tab(context.object) {
+            echo!("[DSnativeUI] activated Store {}", control.button.id);
+        }
+        return;
+    }
+    if byte(env, control.button.widget + 0x24) != Some(1) { return; }
     match control.kind {
         ControlKind::BenchNode => {
             // E/Enter/A is the fixed purchase action, not a focus target.
@@ -916,7 +1020,8 @@ fn activate(env: &mut Environment, layout: &Layout, context: Context, control: C
 }
 
 pub(super) fn tick(env: &mut Environment) {
-    if !cfg!(target_os = "windows") { return; }
+    if !(cfg!(target_os = "windows") || (crate::frameworks::store_kit::pc_offline_preview_requested()
+        && crate::frameworks::store_kit::pc_offline_preview_supported(env))) { return; }
     let Some(layout) = Layout::identify(env) else { return; };
     if TICKING.swap(true, Ordering::Relaxed) { return; }
     struct Guard;
@@ -926,7 +1031,10 @@ pub(super) fn tick(env: &mut Environment) {
         }
     }
     let _guard = Guard;
-    let context = detect(env, layout);
+    let mut context = detect(env, layout);
+    if !cfg!(target_os = "windows") {
+        context = context.filter(|context| matches!(context.kind, Kind::Store | Kind::Popup));
+    }
     let was_active = ACTIVE.swap(context.is_some(), Ordering::Relaxed);
     if context.is_some() && !was_active {
         // A gameplay request queued before the native popup opened must not
@@ -934,6 +1042,7 @@ pub(super) fn tick(env: &mut Environment) {
         use crate::window;
         for flag in [
             &window::DS_EKEY_INTERACT,
+            &window::DS_PAD_INTERACT_REQUEST,
             &window::DS_FKEY_KINESIS,
             &window::DS_CKEY_STASIS,
             &window::DS_RKEY_RELOAD,
@@ -1153,19 +1262,20 @@ pub(super) fn tick(env: &mut Environment) {
                         && is_row
                         && matches!(action, Action::Left | Action::Right)
                     {
-                        let tabs = ["BTN_SHOP", "BTN_INVENTORY"];
+                        let tabs = ["BTN_SHOP", "BTN_INVENTORY", crate::ds_offline_station::TAB_ID];
                         let current = word(env, context.window + 0xa4)
                             .and_then(|p| word(env, p + 0x70))
                             .unwrap_or(0) as i32;
                         let step = if action == Action::Left { -1 } else { 1 };
                         let mut next = current + step;
-                        while (0..2).contains(&next) {
-                            if let Some(tab) = state
-                                .controls
-                                .iter()
-                                .find(|c| c.button.id == tabs[next as usize])
-                            {
-                                activation = Some(tab.clone());
+                        while (0..tabs.len() as i32).contains(&next) {
+                            if let Some(index) = state.controls.iter().position(|c| c.button.id == tabs[next as usize]) {
+                                if matches!(state.controls[index].kind, ControlKind::OfflineTab) {
+                                    state.focus = index;
+                                    echo!("[DSnativeUI] Store focus {}", crate::ds_offline_station::TAB_ID);
+                                } else {
+                                    activation = Some(state.controls[index].clone());
+                                }
                                 break;
                             }
                             next += step;
