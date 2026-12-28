@@ -2669,7 +2669,10 @@ fn ds_tick_fire_control(env:&mut Environment){
                 let trace = ds_fire_trace_enabled();
                 // Weapon::GetAmmoInClip reads this field in each mapped image.
                 let clip_before = trace.then(|| ds_read_aim_word(env, snapshot.weapon + 0x168));
+                let frame = crate::window::DS_FRAME_COUNTER.load(std::sync::atomic::Ordering::Relaxed);
+                crate::ds_diagnostics::audio_event("shot_begin", [frame, 0, 0, 0]);
                 let dispatched = ds_pc_fire_current_mode(env, snapshot.player);
+                crate::ds_diagnostics::audio_event("shot_end", [frame, dispatched as u64, 0, 0]);
                 if dispatched {
                     echo!("[DSfire] native fire weapon={:#x} alt={} frame={}",snapshot.weapon,snapshot.alt,crate::window::DS_FRAME_COUNTER.load(std::sync::atomic::Ordering::Relaxed));
                 }
@@ -3649,8 +3652,8 @@ fn glScissor(env: &mut Environment, x: GLint, y: GLint, width: GLsizei, height: 
     // already have the exact dimensions the guest requested (Dead Space's
     // pickup popup is one example). Scaling their scissor box makes the game
     // render only into the lower-left 1/scale_hack² of the offscreen texture.
-    let q = drawable_quarters_for_current_framebuffer(env);
-    let (x, y, width, height) = super::sampling::rect(x, y, width, height, q);
+    let q = drawable_scale_for_current_framebuffer(env);
+    let (x, y, width, height) = q.rect(x, y, width, height);
     with_ctx_and_mem(env, |gles, _mem| unsafe {
         gles.Scissor(x, y, width, height)
     })
@@ -3724,8 +3727,8 @@ fn glViewport(env: &mut Environment, x: GLint, y: GLint, width: GLsizei, height:
     // See glScissor above. Applying scale-hack to an offscreen viewport makes
     // layout-generated UI textures contain only their lower-left quadrant,
     // even though the render target itself is correctly sized.
-    let q = drawable_quarters_for_current_framebuffer(env);
-    let (x, y, width, height) = super::sampling::rect(x, y, width, height, q);
+    let q = drawable_scale_for_current_framebuffer(env);
+    let (x, y, width, height) = q.rect(x, y, width, height);
     with_ctx_and_mem(env, |gles, _mem| unsafe {
         gles.Viewport(x, y, width, height)
     })
@@ -4333,7 +4336,7 @@ fn glRenderbufferStorageMultisampleAPPLE(
 ) {
     // Apply --scale-hack so an MSAA renderbuffer matches the size of the
     // single-sample one it'll be resolved into.
-    let (_, _, width, height) = super::sampling::rect(0, 0, width, height, drawable_scale_quarters(env));
+    let (_, _, width, height) = drawable_scale(env).rect(0, 0, width, height);
     with_ctx_and_mem(env, |gles, _mem| unsafe {
         gles.RenderbufferStorageMultisampleAPPLE(target, samples, internalformat, width, height)
     })
@@ -8767,23 +8770,21 @@ fn glCompressedTexImage2D(
                 // TOUCHHLE_DS_TEX_OVERRIDE (either directly or in its png/ subdir),
                 // upload that instead of the app's PVRTC data. Lets an upscaled
                 // texture pack be dropped in without touching the IPA.
-                if let Ok(ovr) = std::env::var("TOUCHHLE_DS_TEX_OVERRIDE") {
-                    for cand in [
-                        // Content-key naming first: `ds_texid::content_key` is a
-                        // fingerprint of the *picture*, so an HD pack keyed this
-                        // way survives changes in GL name recycling or in the
-                        // order textures happen to be uploaded. Same scheme the
-                        // uncompressed path (`TOUCHHLE_DS_TEXDIR`) uses.
-                        std::path::Path::new(&ovr).join(format!("{:08x}.png", tex_key)),
-                        std::path::Path::new(&ovr).join(format!("{}.png", stem)),
-                        std::path::Path::new(&ovr)
-                            .join("png")
-                            .join(format!("{}.png", stem)),
-                    ] {
-                        if let Ok(bytes) = std::fs::read(&cand) {
+                {
+                    for (cand, custom_rig) in crate::ds_rig_textures::candidates(tex_key, &stem) {
+                        if let Ok(bytes) = crate::ds_rig_textures::read(&cand, custom_rig) {
                             match crate::image::Image::from_bytes(&bytes) {
                                 Ok(img) => {
                                     let (iw, ih) = img.dimensions();
+                                    if custom_rig {
+                                        let mut native_limit = 0;
+                                        gles.GetIntegerv(gles11::MAX_TEXTURE_SIZE, &mut native_limit);
+                                        if native_limit <= 0 || iw.max(ih) > native_limit as u32 {
+                                            echo!("[DSrigSkin] exceeds driver limit {native_limit}, using next texture source");
+                                            continue;
+                                        }
+                                        echo!("[DSrigSkin] key={tex_key:08x} size={iw}x{ih} file={:?}", cand.file_name());
+                                    }
                                     let pixels = img.pixels();
                                     log!(
                                         "[DSTEX override] tex={} {}x{} -> {} ({}x{})",
@@ -9261,18 +9262,18 @@ pub(crate) fn drawable_fbo_of_current_ctx(env: &mut Environment) -> Option<GLuin
 /// offscreen framebuffers. Offscreen render targets are allocated at their
 /// requested pixel size; multiplying their viewport/scissor would clip layout
 /// output and render-to-texture effects.
-fn drawable_scale_quarters(env: &mut Environment) -> GLsizei {
+fn drawable_scale(env: &mut Environment) -> super::sampling::Scale {
     let tid = env.current_thread;
     let state = &mut env.framework_state.opengles;
     let ctx = (*state.current_ctx_for_thread(tid)).or(*state.current_ctx_for_thread(0));
-    let quarters = ctx.map(|id| env.objc.borrow::<EAGLContextHostObject>(id).render_quarters)
-        .unwrap_or(super::sampling::BASE);
-    (env.options.scale_hack.get() as GLsizei).saturating_mul(quarters)
+    let scale = ctx.map(|id| env.objc.borrow::<EAGLContextHostObject>(id).drawable_scale)
+        .unwrap_or(super::sampling::Scale::ONE);
+    scale.with_base(env.options.scale_hack.get())
 }
 
-fn drawable_quarters_for_current_framebuffer(env: &mut Environment) -> GLsizei {
-    let scale = drawable_scale_quarters(env);
-    if scale <= super::sampling::BASE
+fn drawable_scale_for_current_framebuffer(env: &mut Environment) -> super::sampling::Scale {
+    let scale = drawable_scale(env);
+    if scale.is_one()
         || env
             .framework_state
             .opengles
@@ -9291,7 +9292,7 @@ fn drawable_quarters_for_current_framebuffer(env: &mut Environment) -> GLsizei {
         if framebuffer == 0 || drawable_fbo == Some(framebuffer) {
             scale
         } else {
-            super::sampling::BASE
+            super::sampling::Scale::ONE
         }
     })
 }

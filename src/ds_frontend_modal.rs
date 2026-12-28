@@ -603,11 +603,18 @@ fn collect(env: &mut Environment, layout: &Layout, context: Context) -> Vec<Cont
         }
     }
     env.mem.free(buffer);
-    if layout.extent != [480., 320.] {
+    // Store returns live guest points, including its scroll clip. Project both
+    // to the same normalized coordinates as the cursor and the Extras hit test.
+    let extent = if context.kind == Kind::Store && !layout.legacy() {
+        crate::ds_offline_station::Canvas::current(env).extent()
+    } else {
+        layout.extent
+    };
+    if extent != [480., 320.] {
         for control in &mut controls {
             for rect in std::iter::once(&mut control.button.rect).chain(control.clip.iter_mut()) {
                 for (index, value) in rect.iter_mut().enumerate() {
-                    *value *= [480., 320.][index % 2] / layout.extent[index % 2];
+                    *value *= [480., 320.][index % 2] / extent[index % 2];
                 }
             }
         }

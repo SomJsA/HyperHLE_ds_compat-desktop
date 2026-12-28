@@ -21,7 +21,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-const NAME: &str = "DeadSpaceMobile-Restored R8.8.9";
+const NAME: &str = "DeadSpaceMobile-Restored R8.9.0Q";
 
 pub fn main() {
     let arguments = env::args_os().skip(1).collect::<Vec<_>>();
@@ -37,7 +37,7 @@ pub fn main() {
 
 fn run(arguments: &[OsString]) -> Result<()> {
     if arguments == [OsStr::new("--help")] {
-        println!("Usage: r09-launcher [--import PATH [original|2|4|6] | --display smart|original|custom [WIDTHxHEIGHT SCALE] | --msaa off|2|4 | --supersample 1|1.25|1.5|1.75|2 | --fps-limit 30|60|70|90|120|144|165|240|360|480|540|off|immediate | --frame-dump off|single|pixels|timing | --ui-language auto|en|zh | --language auto|en|zh|fr|de|it|ja|ko|es | --hd-text on|off | --pad-rumble on|off | --launch | --record-input]");
+        println!("Usage: r09-launcher [--import PATH [original|2|4|6] | --display smart|original|custom [WIDTHxHEIGHT SCALE] | --msaa off|2|4 | --supersample 1|1.25|1.5|1.75|2 | --fps-limit 30|60|70|90|120|144|165|240|360|480|540|off|immediate | --frame-dump off|single|pixels|timing | --ui-language auto|en|zh | --language auto|en|zh|fr|de|it|ja|ko|es | --hd-text on|off | --pad-rumble on|off | --pad-gyro on|off | --subtitle-style modern|classic | --prompt-style auto|keyboard|xbox|playstation | --render-short-edge auto|480|540|720|900|1080|1440 | --audio-buffer 6|4|3 | --launch | --record-input]");
         println!("{NAME} {}", touchHLE_version::VERSION);
         return Ok(());
     }
@@ -67,6 +67,11 @@ fn run(arguments: &[OsString]) -> Result<()> {
         }
         [flag, value] if flag == "--msaa" => {
             set_msaa(&mut settings, value.to_str().ok_or("Invalid MSAA level")?)?;
+            resources::write_settings(&root, &settings)
+        }
+        [flag, value] if OPTIONS.iter().any(|p| flag == OsStr::new(p.flag)) => {
+            let opt = OPTIONS.iter().find(|p| flag == OsStr::new(p.flag)).ok_or("Unknown option")?;
+            opt.set(&mut settings, value.to_str().ok_or("Invalid setting")?)?;
             resources::write_settings(&root, &settings)
         }
         [flag, value] if flag == "--pad-rumble" => {
@@ -227,6 +232,107 @@ const MSAA_LEVELS: &[(&str, &str, u64)] = &[
     ("Off", "off", 1), ("2× MSAA", "2", 2), ("4× MSAA", "4", 4),
 ];
 
+// CLI, dialogs and child environment share this table. Old settings keep
+// the original queues, supersampling and input-following defaults.
+struct Preference {
+    flag: &'static str,
+    key: &'static str,
+    label: &'static str,
+    description: &'static str,
+    env: &'static str,
+    choices: &'static [(&'static str, &'static str, &'static str)],
+}
+
+const OPTIONS: &[Preference] = &[
+    Preference {
+        flag: "--subtitle-style", key: "subtitle_style", label: "HD subtitle style",
+        description: "Classic uses the game's own subtitle rows, timing and visibility. Requires HD text.",
+        env: "TOUCHHLE_DS_NATIVE_SUBTITLE_LAYOUT",
+        choices: &[("modern", "Current HD", "0"), ("classic", "Classic HD", "1")],
+    },
+    Preference {
+        flag: "--prompt-style", key: "prompt_style", label: "Button prompts",
+        description: "Changes labels only. Your controls stay the same.",
+        env: "TOUCHHLE_DS_PROMPT_STYLE",
+        choices: &[("auto","Follow input","auto"),("keyboard","Keyboard and mouse","keyboard"),
+                    ("xbox","Xbox","xbox"),("playstation","PlayStation","playstation")],
+    },
+    Preference {
+        flag: "--pad-gyro", key: "pad_gyro", label: "Gyro aiming",
+        description: "Fine aiming with a compatible controller. Only active while aiming.",
+        env: "TOUCHHLE_DS_PAD_GYRO",
+        choices: &[("off","Off","0"),("on","On","1")],
+    },
+    Preference {
+        flag: "--render-short-edge", key: "render_short_edge", label: "Render resolution",
+        description: "Fixed short edge in pixels. This overrides supersampling and keeps the aspect ratio.",
+        env: "TOUCHHLE_DS_RENDER_SHORT_EDGE",
+        choices: &[("auto","Use supersampling","0"),("480","480 px","480"),("540","540 px","540"),
+                    ("720","720 px","720"),("900","900 px","900"),("1080","1080 px","1080"),("1440","1440 px","1440")],
+    },
+    Preference {
+        flag: "--audio-buffer", key: "audio_buffer", label: "Audio buffer",
+        description: "A shorter queue can reduce delay but may cause crackling or gaps.",
+        env: "TOUCHHLE_DS_AUDIO_BUFFER_BLOCKS",
+        choices: &[("6","Standard (6 blocks)","6"),("4","Short (4 blocks)","4"),("3","Shortest (3 blocks)","3")],
+    },
+];
+
+impl Preference {
+    fn index(&self, settings: &Value) -> usize {
+        self.choices.iter().position(|v| Some(v.0) == settings.get(self.key).and_then(Value::as_str)).unwrap_or(0)
+    }
+    fn set(&self, settings: &mut Value, value: &str) -> Result<()> {
+        if !self.choices.iter().any(|v| v.0 == value) {
+            return Err(format!("Invalid value for {}", self.flag).into());
+        }
+        settings[self.key] = value.into();
+        Ok(())
+    }
+}
+
+fn apply_options(child: &mut Command, settings: &Value) {
+    for opt in OPTIONS {
+        child.env(opt.env, opt.choices[opt.index(settings)].2);
+    }
+}
+
+fn extra_settings(root: &Path, settings: &mut Value, ui: Selection) -> Result<()> {
+    loop {
+        let mut menu = OPTIONS.iter().map(|p| format!("{} · {}", ui.tr(p.label), ui.tr(p.choices[p.index(settings)].1))).collect::<Vec<_>>();
+        menu.push(ui.tr("Back").to_owned());
+        let labels = menu.iter().map(String::as_str).collect::<Vec<_>>();
+        let Some(name) = choose(ui, "Input, subtitles, video and audio", &labels)? else { return Ok(()) };
+        let Some(opt) = menu.iter().position(|s| *s == name).and_then(|i| OPTIONS.get(i)) else { return Ok(()) };
+        let mut values = opt.choices.iter().map(|x| x.1).collect::<Vec<_>>();
+        values[..=opt.index(settings)].rotate_right(1);
+        if let Some(selected) = choose(ui, opt.description, &values)? {
+            let value = opt.choices.iter().find(|v| v.1 == selected).ok_or("Invalid choice")?.0;
+            let mut updated = settings.clone();
+            opt.set(&mut updated, value)?;
+            resources::write_settings(root, &updated)?;
+            *settings = updated;
+        }
+    }
+}
+
+#[test]
+fn q_options_validate_all_values_keep_other_keys_and_set_env() {
+    let mut s = serde_json::json!({"custom":99, "audio_buffer":false});
+    for opt in OPTIONS {
+        assert_eq!(opt.index(&s), 0);
+        assert!(opt.set(&mut s, "99-invalid").is_err());
+        for (i, &(id, _, val)) in opt.choices.iter().enumerate() {
+            opt.set(&mut s, id).unwrap();
+            assert_eq!(opt.index(&s), i);
+            let mut cmd = Command::new("touchHLE");
+            apply_options(&mut cmd, &s);
+            assert!(cmd.get_envs().any(|(k, v)| k == OsStr::new(opt.env) && v == Some(OsStr::new(val))));
+            assert_eq!(s["custom"], 99);
+        }
+    }
+}
+
 fn pad_rumble(settings: &Value) -> bool {
     settings.get("pad_rumble").and_then(Value::as_bool).unwrap_or(false)
 }
@@ -292,6 +398,7 @@ fn launch(root: &Path, settings: &Value, record_input: bool) -> Result<Option<Pa
         .env_remove("TOUCHHLE_DS_GPU_TEXTURE_AUDIT");
     Selection::current(settings).apply(&mut child);
     apply_pad_rumble(&mut child, settings);
+    apply_options(&mut child, settings);
     let textures = location.join("textures");
     if textures.exists() {
         if !resources::has_textures(&textures) {
@@ -413,6 +520,7 @@ fn gui(root: &Path, settings: &mut Value) -> Result<()> {
             "Launcher language",
             "Game language",
             "HD text",
+            "Input, subtitles, video and audio",
             "Controller vibration",
             "Debug: frame dump",
             "Debug: input report",
@@ -438,6 +546,7 @@ fn gui(root: &Path, settings: &mut Value) -> Result<()> {
             "Launch game" => launch(root, settings, false).map(|_| ()),
             "Import IPA or marker" => import_dialog(root, settings, selection),
             "Display settings" => settings_dialog(root, settings, selection),
+            "Input, subtitles, video and audio" => extra_settings(root, settings, selection),
             "Controller vibration" => pad_dialog(root, settings, selection),
             "Debug: frame dump" => dump_dialog(root, settings, selection),
             "Debug: input report" => input_report_dialog(root, settings, selection),

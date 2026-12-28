@@ -3,6 +3,8 @@
 use crate::font::{Font, TextAlignment, WrapMode};
 #[path = "ds_overlay_blit.rs"]
 mod blit;
+#[path = "ds_station_badge.rs"]
+mod station_badge;
 use blit::CachedCard;
 #[path = "ds_overlay_gpu.rs"]
 mod gpu;
@@ -31,7 +33,7 @@ struct Host {
     caption_event:Option<(u64,usize,bool)>,
     problem_notice:Option<(String,u32,u32,Arc<CachedCard>)>,
     offline_store_panel: Option<(u32, u32, Arc<CachedCard>)>,
-    offline_station: Option<(u32, u32, bool, crate::ds_offline_station::View, Vec<Card>)>,
+    offline_station: Option<(u32, u32, bool, crate::ds_offline_station::View, crate::ds_offline_station::Canvas, Vec<Card>)>,
 }
 fn host() -> &'static Mutex<Host> {
     static HOST: OnceLock<Mutex<Host>> = OnceLock::new();
@@ -140,6 +142,7 @@ pub(crate) fn prepare() {
     };
     crate::ds_chapter_overlay::host_ready(ready("chapter"));
     crate::ds_subtitle_overlay::host_ready(ready("subtitle"));
+    crate::ds_native_dialogue::set_host_ready(ready("subtitle"));
     crate::ds_objective_overlay::host_ready(ready("objective"));
     crate::ds_tutorial_overlay::host_ready(ready("tutorial"));
 }
@@ -183,16 +186,28 @@ fn cpu_composition_policy(force: bool, fast: bool, cpu_text: bool) -> bool {
     cpu_text || (force && !fast)
 }
 
-fn visible() -> bool {
+fn gameplay_text_allowed() -> bool {
     // Shared ownership gate: hidden gameplay cards must not force a full
     // readback/CA pass while a native Store, Bench, menu or dialog is open.
-    if cfg!(target_os="windows") && (crate::ds_frontend_controller::capture_menu()
-        || crate::ds_frontend_controller::capture_scene_dialog()) { return false; }
-    (crate::ds_chapter_overlay::host_snapshot() & (1 << 16) != 0)
-        || crate::ds_objective_overlay::host_snapshot() > 0
-        || crate::ds_subtitle_overlay::host_snapshot() > 0
-        || crate::ds_tutorial_overlay::host_snapshot().is_some()
-        || crate::ds_qte_overlay::snapshot().is_some()
+    !(crate::ds_frontend_controller::capture_menu()
+        || crate::ds_frontend_controller::capture_scene_dialog())
+}
+
+pub(crate) fn native_caption_allowed() -> bool {
+    (gameplay_text_allowed() || crate::ds_frontend_controller::pause_menu())
+        && !offline_store_visible()
+        && crate::ds_offline_station::view().is_none()
+}
+
+fn visible() -> bool {
+    // A Classic caption already replaced the guest draw for this exact frame.
+    // Present it even if the pause menu acquired ownership later in the frame.
+    crate::ds_native_dialogue::has_caption_for_present()
+        || (gameplay_text_allowed() && ((crate::ds_chapter_overlay::host_snapshot() & (1 << 16) != 0)
+            || crate::ds_objective_overlay::host_snapshot() > 0
+            || crate::ds_subtitle_overlay::host_snapshot() > 0
+            || crate::ds_tutorial_overlay::host_snapshot().is_some()
+            || crate::ds_qte_overlay::snapshot().is_some()))
 }
 fn number(v: &Value, key: &str, default: f32, min: f32, max: f32) -> f32 {
     v[key]
@@ -472,27 +487,30 @@ fn offline_iap_text() -> &'static Value {
 fn iap_label(entry: &Value) -> &str { entry.as_str().unwrap_or_default() }
 
 fn offline_station_cards(raw_w: u32, raw_h: u32) -> Option<Vec<Card>> {
-    use crate::ds_offline_station::{Status, APPLY, BODY, ROW_HEIGHT, ROW_TOP, TAB};
-    let view = crate::ds_offline_station::view()?;
+    use crate::ds_extras::Page;
+    use crate::ds_offline_station::{Anchor, Status, APPLY, BODY, OPTION_HEIGHT, ROW_HEIGHT, ROW_TOP, TAB};
+    let (view, canvas) = crate::ds_offline_station::display()?;
     let (width, height) = (raw_h, raw_w);
     let text = offline_iap_text();
-    let gamepad = view.open && crate::ds_frontend_controller::last_input_was_gamepad();
+    let style = crate::ds_frontend_controller::prompt_style();
+    let gamepad = view.open && style != crate::ds_frontend_controller::PromptStyle::Keyboard;
     let mut host = host().lock().ok()?;
-    if let Some((w, h, pad, cached_view, cards)) = &host.offline_station {
-        if (*w, *h, *pad, *cached_view) == (width, height, gamepad, view) {
+    if let Some((w, h, pad, cached_view, cached_canvas, cards)) = &host.offline_station {
+        if (*w, *h, *pad, *cached_view, *cached_canvas) == (width, height, gamepad, view, canvas) {
             return Some(cards.clone());
         }
     }
     let font = host.font.as_ref()?;
-    let sx = width as f32 / 480.;
-    let sy = height as f32 / 320.;
+    let [gw, gh] = canvas.extent();
+    let sx = width as f32 / gw;
+    let sy = height as f32 / gh;
     let white = [224, 247, 255];
     let ice = [122, 233, 255];
     let steel = [164, 199, 217];
     let available = matches!(view.status, Status::Ready | Status::Applied);
     // Station coordinates throughout. Opaque ink masks the native item text only
     // where it would otherwise bleed through the local module display.
-    let card = |[left, top, width, height]: [f32; 4], paint: &dyn Fn(f32, f32) -> [u8; 4],
+    let card = |anchor: Anchor, [left, top, width, height]: [f32; 4], paint: &dyn Fn(f32, f32) -> [u8; 4],
                 labels: &[(f32, f32, f32, f32, &str, [u8; 3])]| {
         let (w, h) = ((width * sx).round().max(1.) as u32, (height * sy).round().max(1.) as u32);
         let mut pixels = vec![0; w as usize * h as usize * 4];
@@ -510,14 +528,16 @@ fn offline_station_cards(raw_w: u32, raw_h: u32) -> Option<Vec<Card>> {
             let origin = ((x - left) * sx + measure(size) * 0.5, (cy - top) * sy - size * 0.60);
             draw_text_at(&mut pixels, w, h, font, size, label, origin, rgb);
         }
-        Card { image: Arc::new(CachedCard::new(w, h, 0., &pixels)), left: (left * sx).round() as u32,
-            top: (top * sy).round() as u32, scale: 1., opacity: 1. }
+        let (dx, dy) = canvas.offset(anchor);
+        Card { image: Arc::new(CachedCard::new(w, h, 0., &pixels)),
+            left: ((left + dx) * sx).round() as u32, top: ((top + dy) * sy).round() as u32,
+            scale: 1., opacity: 1. }
     };
     let glass = |x: f32, y: f32, level: u8, alpha: u8| {
         let light = (11. * (1. - (x - 185.).abs() / 320.)) as u8 + if y as u32 % 3 == 0 { 3 } else { 0 };
         [9 + light + level / 3, 29 + light + level, 45 + light + level + level / 2, alpha]
     };
-    let mut cards = vec![card([TAB[0] + 22., TAB[1] + 4., TAB[2] - 28., TAB[3] - 6.],
+    let mut cards = vec![card(Anchor::Panel, [TAB[0] + 22., TAB[1] + 4., TAB[2] - 28., TAB[3] - 6.],
         &|x, y| {
             if view.open && y >= 136. { [132, 231, 255, 255] }
             else { glass(x, y, if view.open { 38 } else { 14 }, 255) }
@@ -525,94 +545,173 @@ fn offline_station_cards(raw_w: u32, raw_h: u32) -> Option<Vec<Card>> {
         &[(351., 126.5, 107., 14., iap_label(&text["tab"]),
             if view.open { white } else { steel })])];
     if view.open {
+        let title = match view.page {
+            Page::Home => "tab", Page::Modules => "title", Page::Wardrobe => "wardrobe",
+        };
+        let ready = match view.page {
+            Page::Home => "homeHint", Page::Modules => "ready",
+            Page::Wardrobe if view.rig.is_some_and(|rig| rig.owned == 0) => "onlySuit",
+            Page::Wardrobe => "rigHint",
+        };
+        let unsaved = view.page == Page::Wardrobe && view.rig.is_some_and(|c| c.session_only);
         let (status, tint) = match view.status {
-            Status::Ready => ("ready", steel), Status::Loading => ("reading", steel),
+            Status::Ready | Status::Applied if unsaved => ("unsaved", [255, 186, 131]),
+            Status::Ready => (ready, steel), Status::Loading => ("reading", steel),
             Status::Applied => ("applied", ice), Status::Error => ("error", [255, 186, 131]),
         };
-        // Three illuminated slots inside the existing beveled preview frame.
-        cards.push(card([16., 39., 92., 64.], &|x, y| {
-            let dx = (x - 62.).abs();
-            let dy = (y - 71.).abs();
-            if dx + dy > 71. { return [0; 4]; }
-            let slot = ((y - 50.) / 14.).floor();
-            let v = (y - 57. - slot * 14.).abs();
-            if (0.0..3.0).contains(&slot) && v < 5. && dx + v < 32. {
-                let on = available && view.modules[slot as usize];
-                if v > 4. || dx + v > 31. { return [113, 168, 202, 245]; }
-                if (36.0..42.0).contains(&x) && v < 2.6 {
-                    return if on { [197, 255, 255, 255] } else { [87, 122, 144, 255] };
-                }
-                if (46.0..88.0).contains(&x) && v < 2.6 && (x - 46.) % 7. < 5. {
-                    return if on { [90, 221, 255, 255] } else { [54, 88, 109, 255] };
-                }
-                return [10, 33, 50, 255];
-            }
-            glass(x, y, 22 + ((46. - dx) * 0.45) as u8, 255)
-        }, &[]));
-        cards.push(card([115., 37., 240., 65.], &|x, y| {
+        // The preview follows the highlighted destination. Keep the native bevel
+        // and fit the attribution to the same measured font as the local labels.
+        use station_badge::{Badge, Glyph, Stamp};
+        let armor = view.page == Page::Wardrobe || (view.page == Page::Home && view.focus == 1);
+        let badge = if armor {
+            Badge::Armor(view.rig.map_or(0, |c| (c.defense() + 1) as u8))
+        } else {
+            Badge::Modules(if available { view.modules } else { [false; 3] })
+        };
+        let preview = Stamp::preview(badge);
+        let samples = (4. / sx.min(sy)).round().clamp(1., 4.) as usize;
+        let signature = "@SomJs";
+        let signature_width = (font.calculate_text_size(12. * sy, signature, None).0 / sx).min(44.);
+        cards.push(card(Anchor::Panel, [16., 39., 92., 64.], &|x, y| {
+            let dx = x - 62.;
+            if dx.abs() + (y - 71.).abs() > 71. { return [0; 4]; }
+            preview.pixel(dx, y - 39., [0; 4], samples)
+        }, &[(62. - signature_width * 0.5, 93., 44., 12., signature, [193, 241, 252])]));
+        cards.push(card(Anchor::Panel, [115., 37., 240., 65.], &|x, y| {
             if y >= 66. && y < 67. && (127.0..342.0).contains(&x) { return [121, 189, 221, 195]; }
             let fade = (x - 115.).min(355. - x).min(y - 37.).min(102. - y);
             glass(x, y, 14, (fade * 55.) as u8)
-        }, &[(127., 53., 215., 18., iap_label(&text["title"]), white), (127., 81., 215., 13., iap_label(&text[status]), tint)]));
-        let mut labels = Vec::with_capacity(16);
-        for (i, x) in [50., 163., 316., 370.].into_iter().enumerate() {
-            labels.push((x, ROW_TOP - 10., 60., 10.5, iap_label(&text["columns"][i]), steel));
-        }
-        for i in 0..3 {
-            let cy = ROW_TOP + (i as f32 + 0.5) * ROW_HEIGHT;
-            let on = view.modules[i];
-            let bright = available && (on || view.focus == i);
-            labels.push((50., cy, 106., 15., iap_label(&text["modules"][i]), if bright { white } else { steel }));
-            labels.push((163., cy, 144., 12.5, iap_label(&text["effects"][i]), if bright { white } else { steel }));
-            labels.push((316., cy, 49., 14., if i == 1 { "−25%" } else { "+25%" }, if bright { ice } else { steel }));
-            labels.push((370., cy, 32., 13., if available { iap_label(&text["switches"][usize::from(on)]) } else { "—" },
-                if available && on { ice } else { steel }));
-        }
-        let hints = gamepad.then(|| (format!("A  {}", iap_label(&text["confirm"])),
-                                      format!("B  {}", iap_label(&text["back"]))));
-        if let Some((confirm, back)) = &hints {
-            labels.push((50., ROW_TOP + 3. * ROW_HEIGHT + 6.5, 100., 9., confirm, steel));
-            labels.push((145., ROW_TOP + 3. * ROW_HEIGHT + 6.5, 100., 9., back, steel));
-        }
-        cards.push(card(BODY, &|x, y| {
-            let offset = y - ROW_TOP;
-            if offset < -1. { return glass(x, y, 6, ((y - BODY[1]) * 67.) as u8); }
-            if offset < 0. { return [105, 163, 193, 238]; }
-            if offset >= 3. * ROW_HEIGHT { return glass(x, y, 2, 255); }
-            let i = (offset / ROW_HEIGHT) as usize;
-            let v = offset % ROW_HEIGHT;
-            let focused = available && view.focus == i;
-            let on = available && view.modules[i];
-            if focused && (x < 18. || x > 444. || v < 0.85 || v > ROW_HEIGHT - 0.85) {
-                return [137, 228, 255, 255];
+        }, &[(127., 53., 215., 18., iap_label(&text[title]), white), (127., 81., 215., 13., iap_label(&text[status]), tint)]));
+        // The offline page owns its footer hints. Generic store prompts are
+        // suppressed while it is open, so show the matching device pair here
+        // instead of leaving the controller's old X icon under these labels.
+        let (confirm_key, back_key) = if gamepad { (style.pad_label("A"), style.pad_label("B")) } else { ("E", "Q") };
+        let confirm_hint = format!("{confirm_key}  {}", iap_label(&text["confirm"]));
+        let back_hint = format!("{back_key}  {}", iap_label(&text["back"]));
+        if view.page == Page::Modules {
+            let mut labels = Vec::with_capacity(16);
+            for (i, (x, width)) in [(50., 105.), (163., 145.), (316., 47.), (370., 66.)].into_iter().enumerate() {
+                labels.push((x, ROW_TOP - 10., width, 10.5, iap_label(&text["columns"][i]), steel));
             }
-            if v > ROW_HEIGHT - 0.8 || (43.0..43.8).contains(&x) { return [87, 134, 161, 255]; }
-            let dy = v - ROW_HEIGHT * 0.5;
-            let dx = (x - 30.).abs();
-            // Reticle, armor plate, stacked credit bars.
-            let icon = match i {
-                0 => (23.0..39.0).contains(&(dx * dx + dy * dy))
-                    || (dx < 0.9 && dy.abs() < 8. || dy.abs() < 0.9 && dx < 8.) && dx + dy.abs() > 3.,
-                1 => dy > -6. && dx < 6.5 && dy + dx * 0.8 < 7.5
-                    && (dy < -4. || dx > 4.5 || dy + dx * 0.8 > 5.),
-                _ => dx < 6.5 && (dy.abs() < 1.5 || (3.5..6.5).contains(&dy.abs())),
-            };
-            if icon { return if on || focused { [159, 238, 255, 255] } else { [116, 158, 180, 255] }; }
-            if available && (404.0..436.0).contains(&x) && dy.abs() < 6.5 {
-                if (x - if on { 428. } else { 412. }).abs() < 5.5 && dy.abs() < 4.5 {
-                    return if on { [176, 253, 255, 255] } else { [134, 156, 170, 255] };
-                }
-                if !(405.0..435.0).contains(&x) || dy.abs() > 5.5 {
-                    return if on { [102, 216, 247, 255] } else { [93, 131, 153, 255] };
-                }
-                return if on { [16, 96, 122, 255] } else { [11, 28, 40, 255] };
+            for i in 0..3 {
+                let cy = ROW_TOP + (i as f32 + 0.5) * ROW_HEIGHT;
+                let on = view.modules[i];
+                let bright = available && (on || view.focus == i);
+                labels.push((50., cy, 106., 15., iap_label(&text["modules"][i]), if bright { white } else { steel }));
+                labels.push((163., cy, 144., 12.5, iap_label(&text["effects"][i]), if bright { white } else { steel }));
+                labels.push((316., cy, 49., 14., if i == 1 { "−25%" } else { "+25%" }, if bright { ice } else { steel }));
+                labels.push((370., cy, 32., 13., if available { iap_label(&text["switches"][usize::from(on)]) } else { "—" },
+                    if available && on { ice } else { steel }));
             }
-            let level = if focused { 27 + (13. * (446. - x) / 430.) as u8 } else { 5 };
-            glass(x, y, level, 255)
-        }, &labels));
+            labels.push((50., ROW_TOP + 3. * ROW_HEIGHT + 6.5, 100., 9., &confirm_hint, steel));
+            labels.push((145., ROW_TOP + 3. * ROW_HEIGHT + 6.5, 100., 9., &back_hint, steel));
+            cards.push(card(Anchor::Panel, BODY, &|x, y| {
+                let offset = y - ROW_TOP;
+                if offset < -1. { return glass(x, y, 6, ((y - BODY[1]) * 67.) as u8); }
+                if offset < 0. { return [105, 163, 193, 238]; }
+                if offset >= 3. * ROW_HEIGHT { return glass(x, y, 2, 255); }
+                let i = (offset / ROW_HEIGHT) as usize;
+                let v = offset % ROW_HEIGHT;
+                let focused = available && view.focus == i;
+                let on = available && view.modules[i];
+                if focused && (x < BODY[0] + 3. || x >= BODY[0] + BODY[2] - 3. || v < 0.85 || v > ROW_HEIGHT - 0.85) {
+                    return [137, 228, 255, 255];
+                }
+                if v > ROW_HEIGHT - 0.8 || (43.0..43.8).contains(&x) { return [87, 134, 161, 255]; }
+                let dy = v - ROW_HEIGHT * 0.5;
+                let dx = (x - 30.).abs();
+                // Reticle, armor plate, stacked credit bars.
+                let icon = match i {
+                    0 => (23.0..39.0).contains(&(dx * dx + dy * dy))
+                        || (dx < 0.9 && dy.abs() < 8. || dy.abs() < 0.9 && dx < 8.) && dx + dy.abs() > 3.,
+                    1 => dy > -6. && dx < 6.5 && dy + dx * 0.8 < 7.5
+                        && (dy < -4. || dx > 4.5 || dy + dx * 0.8 > 5.),
+                    _ => dx < 6.5 && (dy.abs() < 1.5 || (3.5..6.5).contains(&dy.abs())),
+                };
+                if icon { return if on || focused { [159, 238, 255, 255] } else { [116, 158, 180, 255] }; }
+                if available && (404.0..436.0).contains(&x) && dy.abs() < 6.5 {
+                    if (x - if on { 428. } else { 412. }).abs() < 5.5 && dy.abs() < 4.5 {
+                        return if on { [176, 253, 255, 255] } else { [134, 156, 170, 255] };
+                    }
+                    if !(405.0..435.0).contains(&x) || dy.abs() > 5.5 {
+                        return if on { [102, 216, 247, 255] } else { [93, 131, 153, 255] };
+                    }
+                    return if on { [16, 96, 122, 255] } else { [11, 28, 40, 255] };
+                }
+                let level = if focused { 27 + (13. * (446. - x) / 430.) as u8 } else { 5 };
+                glass(x, y, level, 255)
+            }, &labels));
+        } else {
+            let home = view.page == Page::Home;
+            let mut labels = Vec::with_capacity(14);
+            let levels = view.rig.map(|c| format!("{:02} / {:02}", c.selected + 1, c.owned + 1));
+            let defense = view.rig.map(|c| format!("{}  {:02}", iap_label(&text["defense"]), c.defense() + 1));
+            let active = format!("{:02} / 03", view.modules.iter().filter(|v| **v).count());
+            let fg = |idx| if available && view.focus == idx { white } else { steel };
+            let profile = view.rig.map(|c| format!("{}  {:02}", iap_label(&text["profile"]), c.slot_number()));
+            if home {
+                labels.push((51., 163., 126., 11., iap_label(&text["option"]), steel));
+                labels.push((184., 163., 155., 11., iap_label(&text["description"]), steel));
+                labels.push((350., 163., 70., 11., iap_label(&text["columns"][3]), steel));
+                for (idx, (name, hint, count)) in [
+                    ("title", "modulesHint", active.as_str()),
+                    ("wardrobe", "suitsHint", levels.as_deref().unwrap_or("—")),
+                ].into_iter().enumerate() {
+                    let cy = ROW_TOP + OPTION_HEIGHT * (idx as f32 + 0.5);
+                    labels.push((51., cy, 126., 16., iap_label(&text[name]), fg(idx)));
+                    labels.push((184., cy, 155., 12., iap_label(&text[hint]), steel));
+                    labels.push((350., cy, 55., 13., count, if view.focus == idx { ice } else { steel }));
+                }
+            } else if let Some(c) = view.rig {
+                labels.push((51., 163., 178., 12., profile.as_deref().unwrap_or(""), ice));
+                labels.push((287., 163., 143., 12., defense.as_deref().unwrap_or(""), ice));
+                labels.push((51., 194., 157., 15., iap_label(&text["appearance"]), fg(0)));
+                labels.push((276., 194., 94., 19., levels.as_deref().unwrap_or(""), ice));
+                labels.push((51., 234., 145., 14., iap_label(&text["inherit"]), fg(1)));
+                labels.push((204., 234., 151., 11.5, iap_label(&text[if c.inherit { "usingBest" } else { "usingWorn" }]), steel));
+                labels.push((364., 234., 36., 12., iap_label(&text["switches"][usize::from(c.inherit)]), ice));
+            } else {
+                labels.push((51., 194., 343., 15., iap_label(&text[status]), tint));
+            }
+            labels.push((51., 261., 94., 10., &confirm_hint, steel));
+            labels.push((152., 261., 95., 10., &back_hint, steel));
+            cards.push(card(Anchor::Panel, BODY, &|x, y| {
+                let offset = y - ROW_TOP;
+                if offset < -1. || offset >= 2. * OPTION_HEIGHT { return glass(x, y, 5, 255); }
+                if offset < 0. { return [89, 159, 189, 255]; }
+                let row = (offset / OPTION_HEIGHT) as usize;
+                let dy = (offset % OPTION_HEIGHT) - OPTION_HEIGHT * 0.5;
+                let focus = available && row == view.focus;
+                if focus && (x < BODY[0] + 3. || x >= BODY[0] + BODY[2] - 3. || dy.abs() >= 19.) { return [137,234,255,255]; }
+                if dy.abs() > 19.2 { return [54,99,119,255]; }
+                if (x - 33.).abs() < 13. && dy.abs() < 13. {
+                    let symbol = match (home, row) {
+                        (true, 0) => Glyph::Core,
+                        (true, _) | (false, 0) => Glyph::Suit,
+                        (false, _) => Glyph::Shield,
+                    };
+                    let bg = glass(x, y, if focus { 26 + (12. * (446. - x)/432.) as u8 } else { 5 }, 255);
+                    return station_badge::symbol(symbol, focus).pixel(x - 33., dy + 13., bg, samples);
+                }
+                if home || row == 0 && view.rig.is_some() {
+                    let right = (x - 426. + dy.abs() * 0.74).abs() < 1.4;
+                    let left = !home && (x - 208. - dy.abs() * 0.74).abs() < 1.4;
+                    if dy.abs() < 7. && (left || right) { return [153,235,255,255]; }
+                } else if let Some(c) = view.rig {
+                    if (405.0..435.0).contains(&x) && dy.abs() < 7. {
+                        if (x - if c.inherit { 427. } else { 413. }).abs() < 5.5 && dy.abs() < 4.8 {
+                            return if c.inherit { [192,254,255,255] } else { [141,176,192,255] };
+                        }
+                        if dy.abs() > 5.8 || x < 406. || x > 434. { return [117,200,227,255]; }
+                        return if c.inherit { [16,94,126,255] } else { [9,30,44,255] };
+                    }
+                }
+                glass(x, y, if focus { 26 + (12. * (446. - x)/432.) as u8 } else { 5 }, 255)
+            }, &labels));
+        }
         // Leave the native action cell's outline and central divider intact.
-        let focused = available && view.focus == 3;
-        cards.push(card(APPLY, &|x, y| {
+        let focused = available && view.page != Page::Home && view.focus == if view.page == Page::Modules { 3 } else { 2 };
+        cards.push(card(Anchor::Apply, APPLY, &|x, y| {
             if !(283.0..311.0).contains(&y) || !(317.0..444.0).contains(&x) { return [0; 4]; }
             if (347.0..350.0).contains(&x) { return [0; 4]; }
             if focused && y > 309. { return [136, 232, 255, 255]; }
@@ -620,11 +719,15 @@ fn offline_station_cards(raw_w: u32, raw_h: u32) -> Option<Vec<Card>> {
                 return [156, 233, 255, 255];
             }
             glass(x, y, if focused { 42 } else { 9 }, 255)
-        }, &[(357., 297., 82., 16., iap_label(&text["apply"]), if available { white } else { steel })]));
+        }, &[(357., 297., 82., 16., iap_label(&text[if view.page == Page::Home { "open" } else { "apply" }]), if available { white } else { steel })]));
     }
-    host.offline_station = Some((width, height, gamepad, view, cards.clone()));
+    host.offline_station = Some((width, height, gamepad, view, canvas, cards.clone()));
     Some(cards)
 }
+pub(crate) fn has_pause_font() -> bool {
+    host().try_lock().is_ok_and(|h| h.font.is_some())
+}
+
 fn pause_hint_card(raw_w:u32,raw_h:u32)->Option<Card>{
     if !crate::ds_frontend_controller::pause_menu(){return None;}
     let (fw,fh)=(raw_h,raw_w);let unit=fh as f32/320.0;
@@ -633,13 +736,22 @@ fn pause_hint_card(raw_w:u32,raw_h:u32)->Option<Card>{
     // `Esc ... Alt` row cannot remain visible underneath the repaired hint.
     let width=(260.0*unit).ceil().min(fw as f32).max(1.0) as u32;
     let height=(42.0*unit).ceil().min(fh as f32).max(1.0) as u32;
-    let key=format!("frontend-pause-alt:{width}:{height}");
+    let style = crate::ds_frontend_controller::prompt_style();
+    let key=format!("frontend-pause-alt:{width}:{height}:{style:?}");
     let mut h=host().lock().ok()?;
     if !h.cache.contains_key(&key){
         let font=h.font.as_ref()?;let mut pixels=vec![0u8;width as usize*height as usize*4];
         for p in pixels.chunks_exact_mut(4){p.copy_from_slice(&[5,17,23,255]);}
-        draw_text_centered(&mut pixels,width,height,font,8.5*unit,"按住 Alt：临时释放鼠标",5.0*unit,[220,248,255]);
-        draw_text_centered(&mut pixels,width,height,font,7.8*unit,"ESC / START / BACK / B：继续游戏",23.0*unit,[220,248,255]);
+        let chinese = crate::ds_overlay_language::catalog().language.to_ascii_lowercase().starts_with("zh");
+        let release_mouse = if chinese { "按住 Alt：临时释放鼠标" } else { "Hold Alt to release the mouse" };
+        let keys = match style {
+            crate::ds_frontend_controller::PromptStyle::Keyboard => "ESC",
+            crate::ds_frontend_controller::PromptStyle::Xbox => "START / BACK / B",
+            crate::ds_frontend_controller::PromptStyle::PlayStation => "Options / Create / ○",
+        };
+        let resume = format!("{keys}{}", if chinese { "：继续游戏" } else { ": Resume" });
+        draw_text_centered(&mut pixels,width,height,font,8.5*unit,release_mouse,5.0*unit,[220,248,255]);
+        draw_text_centered(&mut pixels,width,height,font,7.8*unit,&resume,19.0*unit,[220,248,255]);
         h.cache.insert(key.clone(),Arc::new(CachedCard::new(width,height,0.0,&pixels)));
     }
     let image=Arc::clone(h.cache.get(&key)?);
@@ -686,25 +798,32 @@ fn contribution_card(raw_w:u32,raw_h:u32)->Option<Card>{
     }
     let image=Arc::clone(h.cache.get(&key)?);
     let margin=(12.0*unit).ceil() as u32;
-    Some(Card{image,left:fw.saturating_sub(width).saturating_sub(margin),top:fh.saturating_sub(height).saturating_sub(margin),scale:1.0,opacity:1.0})
+    // Leave the lower 52 logical pixels to the resume and mouse hints.
+    let bottom = (56.0 * unit).ceil() as u32;
+    Some(Card{image,left:fw.saturating_sub(width).saturating_sub(margin),top:fh.saturating_sub(height).saturating_sub(bottom),scale:1.0,opacity:1.0})
 }
 fn cards(raw_w: u32, raw_h: u32) -> Vec<Card> {
     let _stutter_span=crate::ds_stutter_probe::Span::new(8,((raw_w as u64)<<32)|raw_h as u64);
     if raw_w==0 || raw_h==0{return Vec::new();}
     if let Some(cards) = offline_station_cards(raw_w, raw_h) { return cards; }
     if let Some(panel) = offline_store_card(raw_w, raw_h) { return vec![panel]; }
-    let notice=problem_notice_card(raw_w,raw_h);
-    let pause_hint=pause_hint_card(raw_w,raw_h);
-    let contribution=contribution_card(raw_w,raw_h);
-    if !visible(){return notice.into_iter().chain(pause_hint).chain(contribution).collect();}
+    let mut interface: Vec<Card> = [
+        problem_notice_card(raw_w, raw_h),
+        pause_hint_card(raw_w, raw_h),
+        contribution_card(raw_w, raw_h),
+    ].into_iter().flatten().collect();
+    if !visible() {
+        return interface;
+    }
+    let show_gameplay = gameplay_text_allowed();
     let Ok(mut h) = host().lock() else { return Vec::new() };
     if h.font.is_none() {
         return Vec::new();
     }
     let mut cards = Vec::with_capacity(5);
-    if let Some(card)=notice{cards.push(card);}
-    if let Some(card)=pause_hint{cards.push(card);}
-    if let Some(card)=contribution{cards.push(card);}
+    if show_gameplay {
+        cards.append(&mut interface);
+    }
     let mut requests: Vec<(&str, String, String, Option<String>, f32)> = Vec::new();
     let chapter = crate::ds_chapter_overlay::host_snapshot();
     if chapter & (1 << 16) != 0 {
@@ -725,6 +844,10 @@ fn cards(raw_w: u32, raw_h: u32) -> Vec<Card> {
             requests.push(("tutorial",tutorial.body,title,Some(body),1.));
         }
     }
+    let classic_caption = crate::ds_native_dialogue::caption_for_present();
+    if let Some(caption) = &classic_caption {
+        requests.push(("subtitle", String::new(), caption.lines.join("\n"), None, caption.opacity));
+    }
     for (layer, value) in [
         ("objective", crate::ds_objective_overlay::host_snapshot()),
         ("subtitle", crate::ds_subtitle_overlay::host_snapshot()),
@@ -736,9 +859,13 @@ fn cards(raw_w: u32, raw_h: u32) -> Vec<Card> {
             }
         }
     }
+    if !show_gameplay {
+        requests.retain(|(layer, id, ..)| *layer == "subtitle" && id.is_empty());
+    }
     let (fw, fh) = (raw_h, raw_w);
     let unit = fh as f32 / 320.0;
     for (layer, id, original, secondary, opacity) in requests {
+        let native_rows = classic_caption.as_ref().filter(|_| layer == "subtitle" && id.is_empty());
         let mut style = h.style["layers"][layer].clone();
         let overrides = h.style["overrides"][&id].clone();
         if let (Some(dest), Some(src)) = (style.as_object_mut(), overrides["style"].as_object()) {
@@ -766,8 +893,12 @@ fn cards(raw_w: u32, raw_h: u32) -> Vec<Card> {
             entry.2=now;now.duration_since(entry.1).as_millis()
         }else{0};
         if projection {style["opacity"]=json!(0);style["strokeOpacity"]=json!(0);}
-        let (mut text,marked)=crate::ds_text_presentation::clean_interference(&text);
-        if layer=="subtitle" {
+        let (mut text,marked)=if native_rows.is_some() {
+            (text, false)
+        } else {
+            crate::ds_text_presentation::clean_interference(&text)
+        };
+        if layer=="subtitle" && native_rows.is_none() {
             let snapshot=crate::ds_subtitle_overlay::host_snapshot();
             let timing=crate::ds_subtitle_overlay::host_timing(snapshot);
             let (total,elapsed)=((timing>>32) as u32,timing as u32);
@@ -799,7 +930,9 @@ fn cards(raw_w: u32, raw_h: u32) -> Vec<Card> {
         }
         if layer=="subtitle" && h.signal_id!=id {h.signal_id=id.clone();h.started=Instant::now();}
         let effect_phase=if marked && style["signalAnimation"].as_bool().unwrap_or(true) {crate::ds_text_presentation::signal_phase(h.started.elapsed().as_millis())}else{0};
-        let key = json!([style, text, second, fw, fh,effect_phase]).to_string();
+        let prompt_style = (layer == "tutorial").then(crate::ds_frontend_controller::prompt_style);
+        let key = json!([style, text, second, fw, fh, effect_phase, native_rows.is_some(),
+            prompt_style.map(|s| s as u8)]).to_string();
         if layer=="chapter" && !h.cache.contains_key(&key) {
             let mut cn=Vec::new();let mut en=Vec::new();
             for n in 1..=12 {
@@ -850,7 +983,18 @@ fn cards(raw_w: u32, raw_h: u32) -> Vec<Card> {
             } else {
                 0.0
             };
-            let first_lines = if layer=="subtitle" {
+            let first_lines = if let Some(native) = native_rows {
+                let font = h.font.as_ref().unwrap();
+                // Fit HD glyphs to each supplied row, never split or repaginate a native row.
+                let safe_width = (inner - 2.0 * unit).max(1.0);
+                for _ in 0..3 {
+                    let widest = native.lines.iter().map(|line| font.calculate_text_size(size, line, None).0)
+                        .fold(0.0_f32, f32::max);
+                    if widest <= safe_width { break; }
+                    size *= safe_width / widest;
+                }
+                native.lines.clone()
+            } else if layer=="subtitle" {
                 crate::ds_caption_layout::wrap(&text,inner,|s|h.font.as_ref().unwrap().calculate_text_size(size,s,None).0)
             } else if layer=="objective" {
                 let (fitted, lines) = objective_layout(
@@ -924,7 +1068,7 @@ fn cards(raw_w: u32, raw_h: u32) -> Vec<Card> {
                     size,
                     s,
                     (origin_x, y),
-                    Some((inner, WrapMode::Char)),
+                    if native_rows.is_some() { None } else { Some((inner, WrapMode::Char)) },
                     match style["align"].as_str() { Some("left")=>TextAlignment::Left,Some("right")=>TextAlignment::Right,_=>TextAlignment::Center },
                     |glyph| {
                         let (gx, gy) = glyph.origin();
@@ -1025,9 +1169,12 @@ fn cards(raw_w: u32, raw_h: u32) -> Vec<Card> {
         let opacity=opacity*if projection{crate::ds_panel_motion::text_opacity(elapsed,projection_animation)}else{1.};
         cards.push(Card { image: card, left, top, scale, opacity });
     }
-    if let Some(prompt) = crate::ds_qte_overlay::snapshot() {
-        cards.extend(qte_cards(&mut h, prompt, raw_w, raw_h));
+    if show_gameplay {
+        if let Some(prompt) = crate::ds_qte_overlay::snapshot() {
+            cards.extend(qte_cards(&mut h, prompt, raw_w, raw_h));
+        }
     }
+    cards.append(&mut interface);
     cards
 }
 
@@ -1152,7 +1299,8 @@ fn qte_card(
         PromptKind::Death => "death",
         PromptKind::DeathCancel => "death-cancel",
     };
-    let key = format!("qte:{kind_tag}:{bw}:{bh}");
+    let style = crate::ds_frontend_controller::prompt_style();
+    let key = format!("qte:{kind_tag}:{bw}:{bh}:{style:?}");
     if !h.cache.contains_key(&key) {
         let mut bitmap = vec![0u8; bw as usize * bh as usize * 4];
         let accent = if matches!(prompt.kind, PromptKind::Death | PromptKind::DeathCancel) {
@@ -1182,17 +1330,26 @@ fn qte_card(
                 bitmap[at + 3] = if edge { 245 } else { 235 };
             }
         }
-        let labels = if prompt.kind == PromptKind::DeathCancel {
-            vec!["Q".to_owned(), "B".to_owned()]
+        let label = if style == crate::ds_frontend_controller::PromptStyle::Keyboard {
+            match prompt.kind {
+                PromptKind::DeathCancel => "Q".to_owned(),
+                PromptKind::Death => "E".to_owned(),
+                _ => crate::window::ds_prompt_key("interact"),
+            }
         } else {
-            vec!["E".to_owned(), "A".to_owned()]
+            let button = match prompt.kind {
+                PromptKind::DeathCancel => "B".to_owned(),
+                PromptKind::Death => "A".to_owned(),
+                _ => crate::window::ds_prompt_button("interact"),
+            };
+            style.pad_label(&button).to_owned()
         };
         draw_keycaps(
             &mut bitmap,
             bw,
             bh,
-            "TUTORIAL_MELEE_TEXT",
-            &labels,
+            if style == crate::ds_frontend_controller::PromptStyle::Keyboard { "QTE_KEY" } else { "QTE_PAD" },
+            &[label],
             h.font.as_ref()?,
             unit,
             if labeled {

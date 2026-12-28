@@ -836,6 +836,9 @@ fn alSource3f(
 }
 fn alSourcei(env: &mut Environment, source: ALuint, param: ALenum, value: ALint) {
     try_get_context!(env, context);
+    if param == al::AL_BUFFER {
+        crate::ds_diagnostics::audio_event("guest_al_bind", [source as u64, value as u64, 0, 0]);
+    }
     unsafe { context.Sourcei(source, param, value) };
 }
 fn alSource3i(
@@ -924,6 +927,7 @@ fn alGetSourceiv(env: &mut Environment, source: ALuint, param: ALenum, values: M
 
 fn alSourcePlay(env: &mut Environment, source: ALuint) {
     try_get_context!(env, context);
+    crate::ds_diagnostics::audio_event("guest_al_play", [source as u64, 0, 0, 0]);
     unsafe { context.SourcePlay(source) };
     // Streaming sources call SourcePlay every audio buffer refill, so the
     // post-play diagnostic readback is only worth doing (and printing) when
@@ -1005,6 +1009,7 @@ fn alSourceQueueBuffers(
     };
     let buffers = env.mem.ptr_at(buffers, nb_usize);
     try_get_context!(env, context);
+    crate::ds_diagnostics::audio_event("guest_al_queue", [source as u64, nb as u64, 0, 0]);
     unsafe { context.SourceQueueBuffers(source, nb, buffers) }
 }
 fn alSourceUnqueueBuffers(
@@ -1133,6 +1138,7 @@ fn alBufferData(
         samplerate
     );
     try_get_context!(env, context);
+    crate::ds_diagnostics::audio_event("guest_al_pcm", [buffer as u64, size as u64, samplerate as u64, format as u64]);
     unsafe { context.BufferData(buffer, format, data_ptr, size, samplerate) };
 }
 

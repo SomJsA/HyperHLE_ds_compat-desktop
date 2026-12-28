@@ -106,13 +106,51 @@ pub(crate) fn note_input(keyboard: bool) {
         );
     }
 }
-pub(crate) fn keyboard_hints() -> bool {
-    match std::env::var("TOUCHHLE_DS_INPUT_MODE").as_deref() {
-        Ok("keyboard")=>true,Ok("gamepad")=>false,
-        _=>INPUT_DEVICE.load(Ordering::Relaxed)!=2,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PromptStyle {
+    Keyboard,
+    Xbox,
+    PlayStation,
+}
+
+impl PromptStyle {
+    pub(crate) fn pad_label(self, button: &str) -> &str {
+        if self != Self::PlayStation { return button; }
+        match button {
+            "A" => "×", "B" => "○", "X" => "□", "Y" => "△",
+            "LB" => "L1", "RB" => "R1", "LT" => "L2", "RT" => "R2",
+            "START" => "Options", "BACK" => "Create",
+            _ => button,
+        }
     }
 }
 
+fn resolve_prompt_style(preference: &str, mode: &str, gamepad: bool) -> PromptStyle {
+    match preference {
+        "keyboard" => PromptStyle::Keyboard,
+        "xbox" => PromptStyle::Xbox,
+        "playstation" => PromptStyle::PlayStation,
+        _ => match mode {
+            "keyboard" => PromptStyle::Keyboard,
+            "gamepad" => PromptStyle::Xbox,
+            _ if gamepad => PromptStyle::Xbox,
+            _ => PromptStyle::Keyboard,
+        },
+    }
+}
+
+pub(crate) fn prompt_style() -> PromptStyle {
+    static PREFERENCES: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+    let (preference, mode) = PREFERENCES.get_or_init(|| (
+        std::env::var("TOUCHHLE_DS_PROMPT_STYLE").unwrap_or_default(),
+        std::env::var("TOUCHHLE_DS_INPUT_MODE").unwrap_or_default(),
+    ));
+    resolve_prompt_style(preference, mode, last_input_was_gamepad())
+}
+
+pub(crate) fn keyboard_hints() -> bool {
+    prompt_style() == PromptStyle::Keyboard
+}
 pub(crate) fn last_input_was_gamepad() -> bool {
     INPUT_DEVICE.load(Ordering::Relaxed) == 2
 }
@@ -512,6 +550,20 @@ mod tests {
         }
         assert!(!hud_in_confirm(UNKNOWN));
     }
+    #[test]
+    fn prompt_preference_is_independent_of_device_filter() {
+        use PromptStyle::*;
+        assert_eq!(resolve_prompt_style("keyboard", "gamepad", true), Keyboard);
+        assert_eq!(resolve_prompt_style("playstation", "keyboard", false), PlayStation);
+        assert_eq!(resolve_prompt_style("xbox", "auto", false), Xbox);
+        assert_eq!(resolve_prompt_style("auto", "auto", true), Xbox);
+        assert_eq!(resolve_prompt_style("auto", "auto", false), Keyboard);
+        assert_eq!(resolve_prompt_style("unknown", "gamepad", false), Xbox);
+        assert_eq!(PlayStation.pad_label("A"), "×");
+        assert_eq!(PlayStation.pad_label("RB"), "R1");
+        assert_eq!(Xbox.pad_label("X"), "X");
+    }
+
     #[test]
     fn enter_keys_confirm_without_capturing_gameplay_movement() {
         use sdl2::keyboard::Keycode as K;

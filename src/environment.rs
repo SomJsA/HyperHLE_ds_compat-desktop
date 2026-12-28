@@ -1630,6 +1630,7 @@ impl Environment {
         crate::ds_arbitrary_aspect::prime(&mut self);
         crate::ds_loading_mask::prime(&mut self);
         crate::ds_native_dialogue::prime(&mut self);
+        crate::ds_wardrobe::prime(&mut self);
         crate::fs::ds_chapter_layout::prime(&mut self);
         crate::ds_guest_skin_probe::prime(&mut self);
         #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64")))]
@@ -1918,6 +1919,7 @@ impl Environment {
                 || crate::ds_frontend_trace::handle_breakpoint(self)
                 || crate::ds_loading_mask::handle_breakpoint(self)
                 || crate::ds_native_dialogue::handle_breakpoint(self)
+                || crate::ds_wardrobe::handle_breakpoint(self)
                 || crate::ds_chapter_paging::handle_breakpoint(self)
                 || crate::ds_chapter_overlay::handle_breakpoint(self)
                 || crate::ds_objective_overlay::handle_breakpoint(self)

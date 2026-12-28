@@ -95,6 +95,20 @@ fn record_cost(started:Instant){
     else{COLLECT_NS.fetch_add(cost,Relaxed);COLLECT_MAX_NS.fetch_max(cost,Relaxed);}
 }
 pub(crate) fn event(code:&'static str,values:[u64;4]) {if let Some(Some(c))=ACTIVE.get(){let begin=Instant::now();send(c,Message::Event(now(c),code,values,thread_tag()));record_cost(begin);}}
+/// Opt-in timing for isolated audio tests. Use the existing bounded diagnostic
+/// queue and shared clock. Never retain PCM, paths, or guest pointers.
+pub(crate) fn audio_timing_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("TOUCHHLE_DS_AUDIO_TIMING").as_deref() == Ok("1"))
+        && detail_enabled()
+}
+
+pub(crate) fn audio_event(code: &'static str, values: [u64; 4]) {
+    if audio_timing_enabled() {
+        event(code, values);
+    }
+}
+
 pub(crate) fn feature(code:&'static str,text:&str) {if let Some(Some(c))=ACTIVE.get(){let begin=Instant::now();send(c,Message::Feature(now(c),code,text.chars().take(512).collect(),thread_tag()));record_cost(begin);}}
 pub(crate) fn player(frame:u64,hud:u32,state:u32) {
     if !enabled(){return;}let begin=Instant::now();HUD.store(hud,Relaxed);STATE.store(state,Relaxed);PLAYER_FRAME.store(frame,Relaxed);record_cost(begin);

@@ -5,7 +5,7 @@
 本项目使用 AI 辅助开发，部分可选高清纹理也使用了 AI 放大。[了解详情](#ai-use)  
 I use AI to help develop this project and upscale some textures in the optional HD packs. [How I use AI](#ai-use)
 
-[R8.8.9「老吴」 / Lao Wu](https://github.com/SomJsA/HyperHLE_ds_compat-desktop/releases/tag/r8.8.9-desktop) · [源码与构建说明 / Source and build instructions](dev-docs/R8.8.9-SOURCE.md)
+[R8.9.0Q](https://github.com/SomJsA/HyperHLE_ds_compat-desktop/releases/tag/r8.9.0q-desktop) · [源码与构建说明 / Source and build instructions](dev-docs/R8.9.0Q-SOURCE.md)
 
 Linux 和 macOS 安装包不含游戏数据。请从上方链接下载对应平台的安装包。首次打开启动器时，导入原版 **iPhone 1.3.34 IPA** 或 [`vandal.marker`](如何获得vandal.marker.md)。升级前请备份存档。
 
@@ -18,9 +18,21 @@ Linux and macOS packages require separate game data. Download your build from th
 
 [Google Drive · `vandal.marker`](https://drive.google.com/file/d/1Y3J_khnFwWAmIHUsF7dzpf3s2xiwsU7V/view?usp=sharing) · [资源镜像与 SHA-256 / Mirrors and checksums](https://github.com/SomJsA/DeadSpaceMobile-Restored/blob/main/%E5%A6%82%E4%BD%95%E8%8E%B7%E5%BE%97vandal.marker.md) · [Windows x64](https://github.com/SomJsA/HyperHLE_ds_compat-pc/releases) · [历史 0.9 桌面文档 / Historical desktop documentation](tools/r09-desktop/README.md)
 
-Linux 和 macOS 共用本仓库的 R8.8.9 源码。本版在 Apple Silicon Mac 和 Linux 虚拟显示环境下验证，未覆盖所有显示器和手柄。
+Linux 和 macOS 共用本仓库的 R8.9.0Q 源码。本版在 Apple Silicon Mac 和 Linux 虚拟显示环境下验证，未覆盖所有显示器和手柄。
 
-Linux and macOS share the R8.8.9 source in this repository. We tested this release on an Apple Silicon Mac and a Linux virtual display. Coverage of physical displays and controllers is limited.
+Linux and macOS share the R8.9.0Q source in this repository. We tested this release on an Apple Silicon Mac and a Linux virtual display. Coverage of physical displays and controllers is limited.
+
+## R8.9.0Q · 额外内容 / Extras
+
+在局内交易站打开 **额外内容**。进入 **内购模块** 可分别开关伤害、护甲和信用点模块。进入 **护甲换装** 可穿回已经购买的防护服。默认继承最高已购防护，关闭继承则按穿着的等级减伤。选择「应用」生效，应用前返回可取消。两个页面均可离线使用，无需付费。
+
+Open **Extras** at an in-game store. Under **IAP modules**, toggle Damage, Armor and Credits independently. **Suit wardrobe** lets you wear any suit you already own. Keep your best protection by default, or turn off **Keep best armor stats** to use the protection of the suit you wear. Select **Apply** to save or go back to cancel. Both options work offline and are free.
+
+换装后请等动画结束再离店。外观和护甲继承设置按档案保存在本机。换设备或导入存档后，可在「额外内容 → 护甲换装」重新选择。  
+Wait for the fitting animation to finish before leaving. Suit and armor preferences are saved locally for each profile. After moving or importing a save, you can reselect them in **Extras → Suit wardrobe**.
+
+本版已内置部分 MOD 扩展能力，敬请期待。  
+This release lays the groundwork for future mod support. Stay tuned!
 
 # HyperHLE
 

@@ -54,20 +54,60 @@ fn compact_jump_caps(language: &str) -> bool {
 }
 
 pub(crate) fn icon_keys(id: &str, language: &str) -> Vec<String> {
-    base_content(id, "", language, false, crate::window::ds_independent_combat_enabled()).1
+    let keys = base_content(id, "", language, false, crate::window::ds_independent_combat_enabled()).1;
+    display_caps(id, language, keys)
 }
 pub(crate) fn icon_kind_for(id: &str, index: usize, language: &str) -> &'static str {
+    if id == "QTE_PAD" { return "pad"; }
     if id == "TUTORIAL_ZERO_G_JUMP_TEXT" && compact_jump_caps(language) {
         return "pad";
     }
     icon_kind(id, index)
 }
 
+fn display_caps(id: &str, language: &str, mut caps: Vec<String>) -> Vec<String> {
+    let style = crate::ds_frontend_controller::prompt_style();
+    for (index, label) in caps.iter_mut().enumerate() {
+        if icon_kind_for(id, index, language) == "pad" {
+            *label = style.pad_label(label).to_owned();
+        }
+    }
+    caps
+}
+
 pub(crate) fn content(id:&str,original:&str)->(String,Vec<String>) {
     content_for_language(id, original, &crate::ds_overlay_language::catalog().language)
 }
 
+// Localized sentences may use LT / RT next to punctuation or CJK text.
+// Leave words and custom binding names such as START and ALT intact.
+fn playstation_triggers(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut start = 0;
+    let mut append = |word: &str| {
+        out.push_str(match word { "LT" => "L2", "RT" => "R2", _ => word });
+    };
+    for (pos, ch) in text.char_indices() {
+        if ch.is_ascii_alphanumeric() || ch == '_' { continue; }
+        append(&text[start..pos]);
+        start = pos + ch.len_utf8();
+        append(&text[pos..start]);
+    }
+    append(&text[start..]);
+    out
+}
+
 fn content_for_language(id: &str, original: &str, language: &str) -> (String, Vec<String>) {
+    let (mut text, caps) = instruction_for_language(id, original, language);
+    if crate::ds_frontend_controller::prompt_style() == crate::ds_frontend_controller::PromptStyle::PlayStation
+        && (0..caps.len()).any(|i| icon_kind_for(id, i, language) == "pad") {
+        // Localized instructions still use the canonical trigger names.
+        text = playstation_triggers(&text);
+    }
+    (text, display_caps(id, language, caps))
+}
+
+fn instruction_for_language(id: &str, original: &str, language: &str) -> (String, Vec<String>) {
     let independent_combat = crate::window::ds_independent_combat_enabled();
     let translated = localized::supported(language);
     let (text, caps) = base_content(id, original, language, !translated, independent_combat);
@@ -94,7 +134,8 @@ fn base_content(id: &str, original: &str, language: &str, render: bool, independ
         };
     }
     let k=|action:&str|crate::window::ds_prompt_key(action);
-    let p=|action:&str|match crate::window::ds_prompt_button(action).as_str(){"LS"=>"L3".into(),"RS"=>"R3".into(),other=>other.to_owned()};
+    let style = crate::ds_frontend_controller::prompt_style();
+    let p=|action:&str|match crate::window::ds_prompt_button(action).as_str(){"LS"=>"L3".into(),"RS"=>"R3".into(),other=>style.pad_label(other).to_owned()};
     // R14 settings are independent. A tutorial must never tell players to
     // shoot with the button which currently selects mode without firing.
     let toggle=crate::window::ds_pad_mode_toggle();
@@ -183,6 +224,7 @@ pub(crate) fn icon_kind(id:&str,index:usize)->&'static str {
         "TUTORIAL_MELEE_TEXT" if crate::window::ds_independent_combat_enabled()=>&["key","pad","pad","mouse","pad","key","pad"],
         "TUTORIAL_MELEE_TEXT"=>&["key","pad","key","pad"],
         "TUTORIAL_PLASMA_SAW_TEXT" if crate::window::ds_independent_combat_enabled()=>&["mouse","pad"],
+        "TUTORIAL_STOMP_TEXT" if crate::window::ds_independent_combat_enabled()=>&["mouse","pad"],
         "TUTORIAL_WEAPON_SELECT_TEXT"=>&["key","key","key","key","key","dpad"],
         "TUTORIAL_ZERO_G_JUMP_TEXT"=>&["key","key","key","key","pad","pad"],
         _=>&["key","pad"],
@@ -190,6 +232,11 @@ pub(crate) fn icon_kind(id:&str,index:usize)->&'static str {
 }
 #[cfg(test)] mod tests {
     use super::*;
+    #[test]
+    fn trigger_names_do_not_corrupt_words() {
+        assert_eq!(playstation_triggers("DEFAULT ASSAULT START ALT CTRL X_RT LT RT，按LT＋RT。"),
+                   "DEFAULT ASSAULT START ALT CTRL X_RT L2 R2，按L2＋R2。");
+    }
     #[test] fn fire_tutorial_preserves_all_four_r14_mode_combinations(){
         for toggle in [false,true] {for hold in [false,true] {
             let text=alternate_instruction(toggle,hold,"Y",true);

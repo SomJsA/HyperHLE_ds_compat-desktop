@@ -180,6 +180,7 @@ use crate::matrix::Matrix;
 use crate::options::Options;
 use crate::Environment;
 pub(crate) mod pad_feedback;
+mod ds_gyro;
 use sdl2::mouse::MouseButton;
 use sdl2::pixels::PixelFormatEnum;
 use sdl2::surface::Surface;
@@ -1803,8 +1804,10 @@ impl Window {
                         continue;
                     }
                     let axis=|value:i16| { let v=(value as f32/32768.0).clamp(-1.0,1.0);if v.abs()<=deadzone {0.0}else{((v.abs()-deadzone)/(1.0-deadzone).max(0.01)).copysign(v)} };
-                    pad_x+=axis(controller.axis(Axis::RightX))*gain*30.0*dt*if inv=="x"||inv=="both"{-1.0}else{1.0};
-                    pad_y+=axis(controller.axis(Axis::RightY))*gain*30.0*dt*if inv=="y"||inv=="both"{-1.0}else{1.0};
+                    let stick = (axis(controller.axis(Axis::RightX)),axis(controller.axis(Axis::RightY)));
+                    let (sx,sy) = ds_gyro::sample(controller, stick).unwrap_or(stick);
+                    pad_x+=sx*gain*30.0*dt*if inv=="x"||inv=="both"{-1.0}else{1.0};
+                    pad_y+=sy*gain*30.0*dt*if inv=="y"||inv=="both"{-1.0}else{1.0};
                 }
             }
         }
@@ -5107,6 +5110,7 @@ impl Window {
             "New controller connected: {}. Left stick = device tilt. Right stick = touch input (press the stick or shoulder button to tap/hold).",
             controller_name
         );
+        ds_gyro::connect(&controller);
         self.controllers.push(controller);
     }
     fn controller_removed(&mut self, instance_id: u32) {
@@ -5461,6 +5465,15 @@ impl Window {
             if let Some((x, y)) = self.ds_menu_pointer {
                 return Some((x, y, self.ds_menu_pointer_pad_down));
             }
+        }
+        // The Extras page draws its own selection. Don't place the underlying
+        // store's focused cursor on top of it. Keep real mouse and manual cursor input.
+        if !self.ds_gamepad_cursor_mode
+            && crate::ds_frontend_controller::last_input_was_gamepad()
+            && crate::ds_frontend_controller::capture_menu()
+            && crate::ds_offline_station::view().is_some_and(|view| view.open)
+        {
+            return None;
         }
         if let Some(point) = crate::ds_frontend_controller::menu_display_cursor() {
             // Native PC input uses the real Windows pointer for mouse/keyboard

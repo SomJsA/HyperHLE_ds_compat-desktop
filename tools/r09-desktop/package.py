@@ -47,6 +47,7 @@ R8_RC = Channel("R8-rc3", "R8-rc3", "R8 RC3", "0.9.3~r8.rc3", "0.9.3", "905")
 R85 = Channel("R8.5", "R8.5", "R8.5", "0.9.5+r8.5", "0.9.5", "907")
 R86 = Channel("R8.6-IAP", "R8.6-IAP", "R8.6 IAP", "0.9.6+r8.6", "0.9.6", "908")
 R861 = Channel("R8.6.1", "R8.6.1", "R8.6.1", "0.9.7+r8.6.1", "0.9.7", "909")
+R890Q = Channel("R8.9.0Q", "R8.9.0Q", "R8.9.0Q", "0.9.9+r8.9.0q", "0.9.9", "911")
 R889 = Channel("R8.8.9", "R8.8.9", "R8.8.9", "0.9.8+r8.8.9", "0.9.8", "910")
 R82_FLOAT = Channel("R8.2.float", "R8.2.float", "R8.2.float", "0.9.4+r8.2.float", "0.9.4", "906")
 
@@ -85,7 +86,7 @@ def copy_data(directory):
 
 
 def project_name(channel):
-    return "DeadSpaceMobile-Restored" if channel in (R8_RC, R82_FLOAT, R85, R86, R861, R889) else "Dead Space Mobile"
+    return "DeadSpaceMobile-Restored" if channel in (R8_RC, R82_FLOAT, R85, R86, R861, R889, R890Q) else "Dead Space Mobile"
 
 
 def make_mac_app(stage, source, launcher, channel):
@@ -126,7 +127,7 @@ def make_mac_app(stage, source, launcher, channel):
 
 
 def make_installer(stage, target, output, channel):
-    brand = project_name(channel) if channel in (R82_FLOAT, R85, R86, R861, R889) else PRODUCT
+    brand = project_name(channel) if channel in (R82_FLOAT, R85, R86, R861, R889, R890Q) else PRODUCT
     name = f"{brand}-{channel.installer_stem}-{target}"
     root = stage.parent / "installer-root"
     if target.startswith("linux-"):
@@ -173,7 +174,7 @@ def check_start(executable, cwd, implementation, channel):
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace", timeout=60,
         )
     banner = result.stdout.split("\n", 1)[0]
-    if channel in (R8_RC, R82_FLOAT, R85, R86, R861, R889) and executable.name == "r09-launcher":
+    if channel in (R8_RC, R82_FLOAT, R85, R86, R861, R889, R890Q) and executable.name == "r09-launcher":
         label = channel.display_name if channel != R8_RC else "R8"
         banner = next((line for line in result.stdout.splitlines()
                        if line.startswith(f"{project_name(channel)} {label} ")), "")
@@ -199,6 +200,7 @@ def main():
     channels.add_argument("--r8-rc", action="store_true", help="package the native R8 test candidate")
     channels.add_argument("--r85", action="store_true", help="package the R8.5 desktop candidate")
     channels.add_argument("--r86", action="store_true", help="package the R8.6 IAP desktop release")
+    channels.add_argument("--r890q", action="store_true", help="package the local R8.9.0Q candidate")
     channels.add_argument("--r889", action="store_true", help="package the R8.8.9 desktop release")
     channels.add_argument("--r861", action="store_true", help="package the R8.6.1 desktop release")
     channels.add_argument("--r82-float", action="store_true", help="package the R8.2.float desktop release")
@@ -221,14 +223,14 @@ def main():
         parser.error("native desktop launcher architecture does not match the package")
     if args.windows_installer_payload and (args.target != "windows-arm64" or args.windows_installer_payload.exists()):
         parser.error("Windows ARM64 installer payload requires a new staging path")
-    if (args.r7_beta or args.r71 or args.r8_rc or args.r82_float or args.r85 or args.r86 or args.r861 or args.r889) and (system == "windows" or args.cross_build or args.exit_diagnostic):
+    if (args.r7_beta or args.r71 or args.r8_rc or args.r82_float or args.r85 or args.r86 or args.r861 or args.r889 or args.r890q) and (system == "windows" or args.cross_build or args.exit_diagnostic):
         parser.error("Desktop channels require a native Linux or macOS runtime")
-    if (args.r8_rc or args.r82_float or args.r85 or args.r86 or args.r861 or args.r889) and not args.desktop_launcher:
+    if (args.r8_rc or args.r82_float or args.r85 or args.r86 or args.r861 or args.r889 or args.r890q) and not args.desktop_launcher:
         parser.error("R8 requires the matching native desktop launcher")
     if args.runtime_source and not (args.r7_beta or args.r861):
         parser.error("--runtime-source requires --r7-beta or --r861")
 
-    channel = R889 if args.r889 else R861 if args.r861 else R86 if args.r86 else R85 if args.r85 else R82_FLOAT if args.r82_float else R8_RC if args.r8_rc else R71 if args.r71 else R7_BETA if args.r7_beta else LEGACY
+    channel = R890Q if args.r890q else R889 if args.r889 else R861 if args.r861 else R86 if args.r86 else R85 if args.r85 else R82_FLOAT if args.r82_float else R8_RC if args.r8_rc else R71 if args.r71 else R7_BETA if args.r7_beta else LEGACY
     packaging_source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     implementation = packaging_source
     if args.runtime_source:
@@ -246,7 +248,7 @@ def main():
     )
     pins = {path: oid.split()[-1] for oid, path in (line.split("\t", 1) for line in submodules.splitlines())}
     args.output.mkdir(parents=True, exist_ok=True)
-    brand = project_name(channel) if args.r82_float or args.r85 or args.r86 or args.r861 or args.r889 else PRODUCT
+    brand = project_name(channel) if args.r82_float or args.r85 or args.r86 or args.r861 or args.r889 or args.r890q else PRODUCT
     stem = f"{brand}-{channel.tag}-{args.target}"
     if args.exit_diagnostic:
         stem = f"{PRODUCT}-r0.9-linux-x86_64-exit-diagnostic"
@@ -292,9 +294,9 @@ def main():
 
         shutil.copy2(ROOT / "LICENSE", stage / "LICENSE")
         if not args.exit_diagnostic:
-            guide = "R8.8.9.md" if args.r889 else "R8.5.md" if args.r85 or args.r86 or args.r861 else "R8.2.float.md" if args.r82_float else "R8.md" if args.r8_rc else "README.md"
+            guide = "R8.9.0Q.md" if args.r890q else "R8.8.9.md" if args.r889 else "R8.5.md" if args.r85 or args.r86 or args.r861 else "R8.2.float.md" if args.r82_float else "R8.md" if args.r8_rc else "README.md"
             shutil.copy2(ROOT / "tools/r09-desktop" / guide, stage / "README.md")
-            if args.r861 or args.r889:
+            if args.r861 or args.r889 or args.r890q:
                 shutil.copy2(ROOT / "tools/r09-desktop/R8.6.1.md", stage / "INPUT-REPORT.md")
         start = None if args.cross_build else check_start(executable, executable.parent, implementation, channel)
         metadata = {
@@ -309,9 +311,9 @@ def main():
         }
         if args.r8_rc or args.r85:
             metadata["distribution"] = "private-test"
-        elif args.r82_float or args.r86 or args.r861 or args.r889:
+        elif args.r82_float or args.r86 or args.r861 or args.r889 or args.r890q:
             metadata["distribution"] = "release"
-        if args.r7_beta or args.r71 or args.r8_rc or args.r82_float or args.r85 or args.r86 or args.r861 or args.r889:
+        if args.r7_beta or args.r71 or args.r8_rc or args.r82_float or args.r85 or args.r86 or args.r861 or args.r889 or args.r890q:
             metadata["packaging_source_commit"] = packaging_source
             metadata["package_version"] = channel.deb_version if system == "linux" else channel.mac_version
         if args.exit_diagnostic:
@@ -319,7 +321,7 @@ def main():
             metadata["requires_existing_candidate_assets"] = True
         if args.desktop_launcher:
             launcher = executable.with_name("r09-launcher")
-            if args.r8_rc or args.r82_float or args.r85 or args.r86 or args.r861 or args.r889:
+            if args.r8_rc or args.r82_float or args.r85 or args.r86 or args.r861 or args.r889 or args.r890q:
                 metadata["launcher_start"] = check_start(launcher, launcher.parent, implementation, channel)
             else:
                 subprocess.run([str(launcher), "--help"], check=True, timeout=30)

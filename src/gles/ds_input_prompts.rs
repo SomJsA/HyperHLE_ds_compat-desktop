@@ -119,6 +119,7 @@ fn geometry() -> (Vec<f32>, Vec<f32>) {
         return (vertices, uv);
     }
     if ui::pause_menu() {
+        if crate::ds_host_overlay::has_pause_font() { return (vertices, uv); }
         let icons: &[Icon] = if keyboard { &[Icon::Escape] } else { &[Icon::Start] };
         let height = 12.;
         let width: f32 = icons.iter().map(|icon| icon.width(height, english) + 3.).sum::<f32>() - 3.;
@@ -201,6 +202,83 @@ fn image(sheet: &'static [u8], size: (u32, u32)) -> Result<Image, String> {
 
 // Rasterize once on texture creation. The old English sheet still contains
 // “选择” at the Chinese UVs. Leave both the key sprites and Chinese UVs alone.
+fn write_playstation_buttons(sheet: &mut Image, english: bool) {
+    let font = rusttype::Font::try_from_bytes(include_bytes!("../../touchHLE_fonts/NotoSansJP-Regular.otf"))
+        .expect("bundled prompt font");
+    write_cell(sheet, Icon::Start.pixels(english), "Options", &font);
+    // The atlas cells are 96px square. A font's multiplication sign is much
+    // smaller than its em square, so draw the two face buttons at cell scale.
+    let stride = sheet.dimensions().0 as usize * 4;
+    let pixels = sheet.pixels_mut();
+    for icon in [Icon::A, Icon::X] {
+        let [left, top, w, h] = icon.pixels(english).map(|v| v as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let dx = (x as f32 + 0.5 - w as f32 / 2.).abs();
+                let dy = (y as f32 + 0.5 - h as f32 / 2.).abs();
+                let radius = dx.hypot(dy);
+                let symbol = match icon {
+                    Icon::A => (dx - dy).abs() <= 3. && dx.max(dy) < 23.,
+                    _ => (dx.max(dy) - 20.).abs() <= 3.,
+                };
+                let rgba = if symbol || (radius - 41.).abs() < 2.5 {
+                    [183, 237, 243, 255]
+                } else if radius < 41. {
+                    [5, 17, 23, 240]
+                } else {
+                    [0; 4]
+                };
+                let offset = (top + y) * stride + (left + x) * 4;
+                pixels[offset..offset + 4].copy_from_slice(&rgba);
+            }
+        }
+    }
+}
+
+fn write_cell(sheet: &mut Image, bounds: [f32; 4], word: &str, font: &rusttype::Font<'_>) {
+    use rusttype::{point, Scale};
+    let stride = sheet.dimensions().0 as usize * 4;
+    let pixels = sheet.pixels_mut();
+    let [x, y, w, h] = bounds.map(|v| v as usize);
+    let start = y * stride + x * 4;
+    for row in 0..h {
+        let at = start + row * stride;
+        pixels[at..at + w * 4].fill(0);
+    }
+    if word.is_empty() { return; }
+    let mut size = 60.0;
+    while size >= 8.0 {
+        let glyphs: Vec<_> = font.layout(word, Scale::uniform(size), point(0., 0.)).collect();
+        let bounds = glyphs.iter().filter_map(|g| g.pixel_bounding_box()).reduce(|mut a, b| {
+            a.min.x = a.min.x.min(b.min.x);
+            a.min.y = a.min.y.min(b.min.y);
+            a.max.x = a.max.x.max(b.max.x);
+            a.max.y = a.max.y.max(b.max.y);
+            a
+        });
+        let Some(bounds) = bounds else { break };
+        if bounds.width() + 4 > w as i32 || bounds.height() + 4 > h as i32 {
+            size -= 1.;
+            continue;
+        }
+        let dx = (w as i32 - bounds.width()) / 2 - bounds.min.x;
+        let dy = (h as i32 - bounds.height()) / 2 - bounds.min.y;
+        for glyph in glyphs {
+            if let Some(b) = glyph.pixel_bounding_box() {
+                glyph.draw(|gx, gy, coverage| {
+                    let col = (dx + b.min.x + gx as i32) as usize;
+                    let row = (dy + b.min.y + gy as i32) as usize;
+                    let at = start + row * stride + col * 4;
+                    // GL_ONE expects premultiplied RGBA.
+                    let rgba = [183., 237., 243., 255.].map(|c| (c * coverage).round() as u8);
+                    pixels[at..at + 4].copy_from_slice(&rgba);
+                });
+            }
+        }
+        break;
+    }
+}
+
 fn write_select_label(sheet: &mut Image) {
     use rusttype::{point, Font, Scale};
     let font = Font::try_from_bytes(include_bytes!(
@@ -264,6 +342,9 @@ pub(super) unsafe fn draw(gles: &mut dyn GLES) {
         };
         if sheet_size == EN_SIZE {
             write_select_label(&mut image);
+        }
+        if ui::prompt_style() == ui::PromptStyle::PlayStation {
+            write_playstation_buttons(&mut image, sheet_size == EN_SIZE);
         }
         let mut texture = 0;
         gles.GenTextures(1, &mut texture);

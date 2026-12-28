@@ -10,7 +10,8 @@ use std::time::Instant;
 
 use crate::audio::openal::al_types::{ALuint, ALvoid};
 use crate::audio::openal::{
-    AL_BUFFERS_PROCESSED, AL_BUFFERS_QUEUED, AL_PLAYING, AL_SOURCE_STATE,
+    AL_BUFFERS_PROCESSED, AL_BUFFERS_QUEUED, AL_FORMAT_MONO16, AL_FORMAT_STEREO16,
+    AL_PLAYING, AL_SOURCE_STATE,
 };
 
 const AL_POSITION: i32 = 0x1004;
@@ -884,6 +885,29 @@ fn AudioUnitComplexRender(
     0
 }
 
+// First maximum across channels. Record only the magnitude and position,
+// never the buffer contents. The queue depth is sampled before this burst.
+fn pcm_peak(bytes: &[u8], channels: usize) -> (u16, usize) {
+    let mut peak = 0;
+    let mut frame = 0;
+    for (index, sample) in bytes.chunks_exact(2).enumerate() {
+        let value = i16::from_le_bytes([sample[0], sample[1]]).unsigned_abs();
+        if value > peak {
+            peak = value;
+            frame = index / channels;
+        }
+    }
+    (peak, frame)
+}
+
+#[test]
+fn pcm_peak_counts_frames_not_channels_and_handles_negative_full_scale() {
+    let stereo = [0, 0, 1, 0, 2, 0, 0, 128, 0, 128, 0, 0];
+    assert_eq!(pcm_peak(&stereo, 2), (32768, 1));
+    assert_eq!(pcm_peak(&stereo, 1), (32768, 3));
+    assert_eq!(pcm_peak(&[0; 8], 2), (0, 0));
+}
+
 /// Per-bus рендеринг для 3D Mixer / любого юнита, в котором через
 /// `AUGraphSetNodeInputCallback` (или эквивалент) задан input render
 /// callback на отдельные шины. Для каждой такой шины вызывает гостевой
@@ -973,7 +997,7 @@ fn render_audio_unit_buses(env: &mut Environment, audio_unit: AudioUnit) {
                 context.GetSourcei(al_source, AL_BUFFERS_PROCESSED, &mut processed);
             }
         }
-        if queued.saturating_sub(processed) > AUDIO_RENDER_TARGET_DEPTH {
+        if queued.saturating_sub(processed) > target_depth() {
             // Источник ещё не успел проиграть то, что уже в очереди.
             // Сливаем отыгранные буферы и пропускаем рендер на этот тик.
             let mut drained: Vec<ALuint> = Vec::new();
@@ -1037,11 +1061,11 @@ fn render_audio_unit_buses(env: &mut Environment, audio_unit: AudioUnit) {
         }
 
         // PERF OPTIMIZATION (audio): burst top-up — рендерим столько буферов,
-        // сколько нужно, чтобы довести очередь до AUDIO_RENDER_TARGET_DEPTH за
+        // сколько нужно, чтобы довести очередь до target_depth() за
         // один тик. После underrun дозаполнение по одному буферу за тик
         // восстанавливало запас слишком медленно, и звук продолжал хрипеть на
         // протяжённых хитчах главного потока.
-        let render_passes = (AUDIO_RENDER_TARGET_DEPTH - (queued - processed))
+        let render_passes = (target_depth() - (queued - processed))
             .max(1) as usize;
 
         let input_proc = callback.input_proc;
@@ -1068,6 +1092,7 @@ fn render_audio_unit_buses(env: &mut Environment, audio_unit: AudioUnit) {
                 }],
             });
 
+            crate::ds_diagnostics::audio_event("au_bus_callback", [al_source as u64, bus_id as u64, frames as u64, 0]);
             let _: OSStatus = input_proc.call_from_host(
                 env,
                 (
@@ -1111,6 +1136,7 @@ fn render_audio_unit_buses(env: &mut Environment, audio_unit: AudioUnit) {
                         fmt.sample_rate as i32,
                     );
                     context.SourceQueueBuffers(al_source, 1, &b);
+                    crate::ds_diagnostics::audio_event("au_bus_queue", [al_source as u64, b as u64, processed.len() as u64, fmt.sample_rate as u64]);
                     let mut state = 0;
                     context.GetSourcei(al_source, AL_SOURCE_STATE, &mut state);
                     if state != AL_PLAYING {
@@ -1148,12 +1174,34 @@ fn render_audio_unit_buses(env: &mut Environment, audio_unit: AudioUnit) {
     }
 }
 
-// Depth of the OpenAL queue we try to maintain for RemoteIO-style units.
-// Each buffer is one hardware I/O duration (~23ms), so 6 buffers give
-// ~140ms of ride-through for main-thread hitches (Unity scene loads, GC)
-// before an audible underrun. The throttle below still drains and re-syncs
-// if we ever run ahead of playback.
-const AUDIO_RENDER_TARGET_DEPTH: i32 = 6;
+// RemoteIO and mixer buses must agree. Use the existing six blocks unless
+// the launcher explicitly requests a shorter queue. The I/O period and game
+// sample rate stay unchanged. A shorter queue tolerates less frame jitter.
+fn queue_blocks(value: Option<&str>) -> i32 {
+    match value {
+        Some("3") => 3,
+        Some("4") => 4,
+        _ => 6,
+    }
+}
+
+fn target_depth() -> i32 {
+    static DEPTH: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+    *DEPTH.get_or_init(|| {
+        let depth = queue_blocks(std::env::var("TOUCHHLE_DS_AUDIO_BUFFER_BLOCKS").ok().as_deref());
+        echo!("[DSaudio] queue_target={} blocks", depth);
+        depth
+    })
+}
+
+#[test]
+fn queue_blocks_support_only_explicit_presets() {
+    for v in [None, Some("0"), Some("-1"), Some("1"), Some("2"), Some("6"), Some("8")] {
+        assert_eq!(queue_blocks(v), 6);
+    }
+    assert_eq!(queue_blocks(Some("3")), 3);
+    assert_eq!(queue_blocks(Some("4")), 4);
+}
 
 pub fn render_audio_unit(env: &mut Environment, audio_unit: AudioUnit) {
     if env.bundle.bundle_identifier().starts_with("com.ea.simcity") {
@@ -1280,10 +1328,10 @@ pub fn render_audio_unit(env: &mut Environment, audio_unit: AudioUnit) {
     // instead of throttling at ~1. The old cap meant any main-thread hitch
     // longer than a single buffer (~12-23ms) drained the OpenAL queue dry and
     // produced an audible dropout/crackle. Allowing ~6 buffers of slack
-    // (~140ms) rides out hitches at the cost of imperceptible extra latency;
+    // (~140ms) rides out hitches at the cost of extra latency;
     // the throttle below still reclaims buffers and re-syncs if we run ahead.
     let remaining_buffers = queued_buffers.saturating_sub(processed_buffers);
-    if remaining_buffers > AUDIO_RENDER_TARGET_DEPTH {
+    if remaining_buffers > target_depth() {
         let mut drained_buffers = Vec::new();
         {
             let context = env
@@ -1345,13 +1393,13 @@ pub fn render_audio_unit(env: &mut Environment, audio_unit: AudioUnit) {
     let buffer_size =
         frames * stream_format.channels_per_frame * (stream_format.bits_per_channel / 8);
 
-    // PERF OPTIMIZATION (audio): top the queue up to AUDIO_RENDER_TARGET_DEPTH
+    // PERF OPTIMIZATION (audio): top the queue up to target_depth()
     // in a single run-loop tick instead of exactly one buffer per tick. After
     // an underrun, a one-buffer-per-tick refill took many frames to rebuild
     // any slack, so sustained main-thread hitches kept the queue dry and the
     // audio kept crackling. Burst-filling makes the pipeline self-heal on the
     // very next tick.
-    let render_passes = (AUDIO_RENDER_TARGET_DEPTH - remaining_buffers).max(1) as usize;
+    let render_passes = (target_depth() - remaining_buffers).max(1) as usize;
 
     let action_flags = env.mem.alloc_and_write(0u32);
 
@@ -1396,6 +1444,7 @@ pub fn render_audio_unit(env: &mut Environment, audio_unit: AudioUnit) {
             (abl.cast(), buf1, Some(buf2))
         };
 
+        crate::ds_diagnostics::audio_event("au_output_callback", [al_source as u64, frames as u64, 0, 0]);
         let _: OSStatus = input_proc.call_from_host(
             env,
             (
@@ -1430,8 +1479,28 @@ pub fn render_audio_unit(env: &mut Environment, audio_unit: AudioUnit) {
                     sample_rate as i32,
                 );
                 context.SourceQueueBuffers(al_source, 1, &b);
+                crate::ds_diagnostics::audio_event("au_output_queue", [al_source as u64, b as u64, processed.len() as u64, sample_rate as u64]);
+                if crate::ds_diagnostics::audio_timing_enabled()
+                    && matches!(al_fmt, AL_FORMAT_MONO16 | AL_FORMAT_STEREO16)
+                {
+                    let channels = if al_fmt == AL_FORMAT_STEREO16 { 2 } else { 1 };
+                    let (peak, frame) = pcm_peak(&processed, channels);
+                    crate::ds_diagnostics::event("au_output_peak", [
+                        b as u64, peak as u64, frame as u64, remaining_buffers as u64,
+                    ]);
+                }
                 let mut state = 0;
                 context.GetSourcei(al_source, AL_SOURCE_STATE, &mut state);
+                if crate::ds_diagnostics::audio_timing_enabled() {
+                    // Include this newly queued block. No PCM or device samples leave the process.
+                    let (mut total, mut done, mut offset) = (0i32, 0i32, 0i32);
+                    context.GetSourcei(al_source, AL_BUFFERS_QUEUED, &mut total);
+                    context.GetSourcei(al_source, AL_BUFFERS_PROCESSED, &mut done);
+                    context.GetSourcei(al_source, 0x1025, &mut offset); // AL_SAMPLE_OFFSET
+                    crate::ds_diagnostics::event("au_playhead", [
+                        total.max(0) as u64, done.max(0) as u64, offset.max(0) as u64, state as u64,
+                    ]);
+                }
                 if state != AL_PLAYING {
                     context.SourcePlay(al_source);
                 }

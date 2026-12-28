@@ -136,7 +136,10 @@ pub(crate) fn observe(env: &mut Environment) {
     let state = &env.framework_state.opengles.ds_subtitle;
     let finished=env.mem.get_bytes_fallible(crate::mem::ConstVoidPtr::from_bits(track),1).and_then(|v|v.first()).copied();
     let value=policy::visible_value(state.serial,state.index,finished);
-    let desired = (value != 0 || state.replace_track) && READY.load(Ordering::Acquire);
+    // Classic uses the guest's last text draw, after its original wrapping and
+    // visibility decisions. Earlier draw suppression would prevent that call.
+    let desired = !crate::ds_native_dialogue::classic_requested()
+        && (value != 0 || state.replace_track) && READY.load(Ordering::Acquire);
     let patched = suppress(env, profile.subtitles, desired);
     let timing=if desired&&patched&&value!=0 {
         let duration=word(env,track.saturating_add(0x24)).zip(word(env,track.saturating_add(0x28)))

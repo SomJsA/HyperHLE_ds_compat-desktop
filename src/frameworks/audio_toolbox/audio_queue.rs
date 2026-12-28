@@ -1328,6 +1328,7 @@ fn prime_audio_queue(env: &mut Environment, in_aq: AudioQueueRef) {
         };
 
         unsafe { context.SourceQueueBuffers(al_source, 1, &next_al_buffer) };
+        crate::ds_diagnostics::audio_event("aq_queue", [al_source as u64, next_al_buffer as u64, data.len() as u64, al_frequency as u64]);
         assert!(unsafe { context.GetError() } == 0);
     }
 }
